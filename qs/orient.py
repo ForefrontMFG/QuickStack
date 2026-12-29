@@ -423,11 +423,12 @@ def plan_solid(part_lo, part_hi, solid_lo, solid_hi):
 
 # ---------------------------------------------------------------- clamp stock
 
-def clamp_warning(under, grip, mode, axis, fmt):
+def clamp_warning(under, grip, mode, axis, fmt, clear=0.0):
     """Flat jaws hold the bottom `grip` cm of the stock. A warning when less than that is under the
     part (the part is then down between the jaws, where the tool would hit them), or None.
+    clear: room wanted between the part and the top of the jaws; warns when there's less than that too.
     mode, axis: how the stock is sized, for what to change (Orient's own labels). fmt: cm -> text."""
-    if grip <= 0 or under >= grip - 1e-4:
+    if grip <= 0 or under >= grip + clear - 1e-4:
         return None
     if mode == MODE_SOLID:
         fix = 'Use a stock body with more under the part, or jaws that grip less.'
@@ -439,5 +440,8 @@ def clamp_warning(under, grip, mode, axis, fmt):
         fix = 'Make Radial bigger.'
     else:
         fix = 'Make Bottom bigger.'
+    if under >= grip - 1e-4:
+        return ('Only {} between the part and the OP 1 jaws. Settings asks for at least {}. {} '
+                'You can still Build.'.format(fmt(max(0.0, under - grip)), fmt(clear), fix))
     return ('Only {} of stock under the part, but the jaws grip {}: the tool could hit the jaws. {} '
             'You can still Build.'.format(fmt(max(0.0, under)), fmt(grip), fix))

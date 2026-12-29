@@ -1719,13 +1719,15 @@ class OrientController(object):
         if not got or got[0] <= 0:
             return [under]
         grip, measured = got
-        lines = ['{} (jaws grip {})'.format(under, self._fmt(grip))]
+        clear = qd.get(self.qs_cfg)['op1_clear_cm']   # Settings > Defaults
+        lines = ['{} (jaws grip {}{})'.format(under, self._fmt(grip),
+                                              ' + {} clearance'.format(self._fmt(clear)) if clear > 0 else '')]
         if not measured:
             jaw = self.lib.item(st['jaws']['urn'])
             lines.append('{} is this machine\'s Jaws grip number.{}'.format(
                 self._fmt(grip), ' To use the jaw\'s own, open {} and click Register again.'.format(jaw['name'])
                 if jaw['kind'] == nm.HARD_JAW else ''))
-        warn = om.clamp_warning(plan.face_bottom, grip, self._mode(), self._axis(), self._fmt)
+        warn = om.clamp_warning(plan.face_bottom, grip, self._mode(), self._axis(), self._fmt, clear)
         return lines + (['⚠ ' + warn] if warn else [])
 
     def _status(self, problems):
