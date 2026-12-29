@@ -299,7 +299,7 @@
           <li><b>Corner relief end mill</b>: the cutter for the relief at each sharp corner (.0625" to start with).</li>
           <li><b>Relief clearance past part corners</b> (.010") keeps the part's corner off the jaw. <b>Fillet where reliefs meet walls</b> (.010") rounds the edge of each relief.</li>
           <li><b>Jaw gap when cutting</b>: starts at Orient Part's <a href="#orient-gap">Jaw gap</a>, and a change here is saved there too. It must be smaller than the part and inside what the vise opens to, or nothing is cut and nothing moves.</li>
-          <li><b>Sections through the depth</b>: at how many heights the part's outline is taken. Use more for a part whose sides aren't straight up and down.</li>
+          <li><b>Sections through the depth</b>: the part is always looked at wherever its shape changes. This adds evenly spaced looks in between: use more for curved sides.</li>
         </ul>
       </div>
     </details>
@@ -308,9 +308,10 @@
       <div>
         <ul>
           <li>The part's exact outline (zero clearance), down to its main resting face.</li>
+          <li>Where the part is wider lower down (a flange below a narrow middle), the pocket is that wide all the way up, so the part drops in. The jaws hold it by the wide part.</li>
           <li>A relief at every sharp corner, and any part corner tighter than the end mill.</li>
           <li>Holes in the part are ignored, so no bosses are left in the jaw.</li>
-          <li>A boss under the part gets a second, deeper pocket with .010" under it.</li>
+          <li>A boss under the part gets a second, deeper pocket with .010" under it and under each of its steps.</li>
         </ul>
         <p>Run Soft Jaws again to change anything.</p>
       </div>
