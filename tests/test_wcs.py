@@ -38,9 +38,9 @@ class MachineWcs(unittest.TestCase):
 
     def test_op1_choices_and_labels(self):
         self.assertEqual([L.WCS_LABELS[k] for k in L.OP1_WCS],
-                         ['Model Top Center', 'Stock Top Center', 'Plate Top Center', 'Table Top Center', 'Stock Bottom Center'])
+                         ['Model Top Center', 'Stock Top Center', 'Zero Point Top Center', 'Table Top Center', 'Stock Bottom Center'])
         self.assertEqual([L.WCS_LABELS[k] for k in L.OP2_WCS],
-                         ['Table Top Center', 'Plate Top Center', 'Model Top Center'])
+                         ['Table Top Center', 'Zero Point Top Center', 'Model Top Center'])
         self.assertEqual(L.op2_wcs_choices(L.WCS_PALLET), L.OP2_WCS)
         self.assertIn(L.WCS_MODEL_BOTTOM, L.op2_wcs_choices(L.WCS_MODEL_BOTTOM))      # already chosen: kept
 

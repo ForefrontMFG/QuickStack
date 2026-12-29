@@ -272,7 +272,7 @@ class FusionSide(unittest.TestCase):
 
     # ------------------------------------------------------------ OP 2+ and Prep stacks
 
-    def orient(self, edit=None, sigs='same', soft=False, limits=None, sizes=None):
+    def orient(self, edit=None, sigs='same', soft=False, limits=None, sizes=None, shift=None, was_shift=None, across=0.0):
         """Orient again with the OP 2 stack `edit`ed since; returns (what was done, notes, record)."""
         from qs import names as nm, xform as X, ops
         from qs.library import stack_signature
@@ -280,7 +280,7 @@ class FusionSide(unittest.TestCase):
         st = {'id': 's2', 'name': 'Vise', 'fixture': 'v', 'jaws': {'urn': 'j', 'position': 'A', 'reversed': False},
               'plate': {'urn': 'p', 'position': 'Left', 'pattern': '96', 'rotation': 0}}
         item = {'v': {'kind': nm.VISE}, 'j': {'kind': nm.SOFT_JAW if soft else nm.HARD_JAW, 'cut_opening_cm': 5}}
-        was = stack_signature(st, item['v'])
+        was = stack_signature(dict(st, shift=was_shift), item['v'])
         st.update(edit or {})
         c = object.__new__(J.OrientController)
         c.lib = MagicMock(stacks={})
@@ -288,7 +288,8 @@ class FusionSide(unittest.TestCase):
         c.lib.clamp_range.return_value = limits
         c._extra_stack = lambda k: st if k == 'op2' else None
         c._later = lambda: [(2, 'op2')]
-        c._op_value = lambda k, suffix: (sizes or {}).get(suffix, 0.0)     # Jaws close on, Raise part
+        c._op_value = lambda k, suffix: (sizes or {}).get(suffix, 0.0)     # Jaws close on
+        c._op_shift, c._fmt = (lambda k: shift), (lambda cm: '{:.2f} mm'.format(cm * 10))
         c._op_pose, c._op_turn, c._op_x_dir = (lambda k: 'top'), (lambda k: 0), (lambda k: None)
         c._last_extents, c._last_o, c.retired = ((0, 0, 0), (10, 5, 2)), None, []
         plan = types.SimpleNamespace(part_offset=(-5, -2.5, .5), size=(11, 6, 3))
@@ -301,21 +302,30 @@ class FusionSide(unittest.TestCase):
         fake = lambda name, ret: mock.patch.object(S, name, side_effect=lambda *a, **k: done.append(name) or ret)
         only_op2 = lambda d, create=True, key='op1': object() if key == 'op2' else None
         with mock.patch.object(S, '_group', side_effect=only_op2), mock.patch.object(S, 'pieces_match', return_value=True), \
-                mock.patch.object(S, 'jaws_are_copies', return_value=True), fake('reposition_stack', {'x': 1}), \
+                mock.patch.object(S, 'jaws_are_copies', return_value=True), fake('reposition_stack', {'across': across}), \
                 fake('place_stack', None), fake('shift_stack', True), fake('retire_stack', True), \
                 mock.patch.object(self.U, 'has_setups', return_value=True), mock.patch.object(J, '_save'):
             notes = c._place_extra_stacks(d, plan, None)
         self.frame = (held, json.loads(d.store['held_frames'])['op2'], json.loads(d.store['extra_widths'])['op2'])
-        return done, notes, json.loads(d.store['extra_sigs']).get('op2') == stack_signature(st, item['v'])
+        return done, notes, json.loads(d.store['extra_sigs']).get('op2') == stack_signature(
+            dict(st, shift=shift), item['v'])
 
-    def test_raise_and_jaw_width(self):
-        from qs import xform as X
-        self.orient(sizes={'_grip': 2.48, '_raise': 0.32})
-        was, now, width = self.frame
-        self.assertEqual(width, 2.48)
-        up = X.axis(was, 2)
-        for a, b, u in zip(X.origin(was), X.origin(now), up):     # the stack drops, the part stays put
-            self.assertAlmostEqual(b, a - 0.32 * u)
+    def test_jaw_width(self):
+        self.orient(sizes={'_grip': 2.48})
+        self.assertEqual(self.frame[2], 2.48)
+
+    def test_adjust_position_lays_the_stack_out_again(self):
+        done, notes, recorded = self.orient(shift=(-3.0, 0.0, -0.165))
+        self.assertEqual(done, ['reposition_stack'])
+        self.assertIn('moved to the position set here', notes)
+        self.assertNotIn('across the jaws', notes)
+        self.assertTrue(recorded)
+        self.assertEqual(self.orient(shift=(-3.0, 0, -0.165), was_shift=(-3.0, 0, -0.165))[0], [])   # same: left alone
+        self.assertEqual(self.orient(was_shift=(-3.0, 0, 0))[0], ['reposition_stack'])               # unticked: back
+        self.assertIn('Run Soft Jaws again', self.orient(shift=(1, 0, 0), soft=True)[1])
+
+    def test_adjust_position_says_when_the_jaws_no_longer_meet_the_part(self):
+        self.assertIn('10.00 mm across the jaws', self.orient(shift=(0, 1.0, 0), across=1.0)[1])
 
     def test_unchanged_stack_is_left_alone(self):
         done, notes, _ = self.orient()
@@ -388,7 +398,7 @@ class FusionSide(unittest.TestCase):
             with mock.patch.object(self.U, '_origin_box') as box, mock.patch.object(self.U, '_wcs'):
                 self.U._place_wcs(MagicMock(), L.WCS_PLATE_TOP, None, flip, notes, None)
             self.assertEqual(box.call_args[0][1:3], want)
-            self.assertIn('Plate Top Center could not be used', notes[0])
+            self.assertIn('Zero Point Top Center could not be used', notes[0])
 
     def test_settings_reset_keeps_offset_and_softjaw_zero(self):
         ms = [{'name': 'VF2', 'wcs': {'op1': 'plate_top', 'op1_offset': 2, 'softjaw': 'op1'}}]

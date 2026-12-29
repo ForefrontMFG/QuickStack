@@ -227,6 +227,23 @@ class StackSignature(unittest.TestCase):
             self.assertNotEqual(one, L.stack_signature(dict(self.ST, **edit)), edit)
         self.assertNotEqual(one, L.stack_signature(self.ST, {'centering': False}))
 
+    def test_shift_belongs_to_the_job(self):
+        self.assertIs(L.with_shift(self.ST, None), self.ST)
+        self.assertIs(L.with_shift(self.ST, (0, 0, 0)), self.ST)
+        up = L.with_shift(self.ST, (0, 0, -4))
+        self.assertNotIn('shift', self.ST)
+        self.assertNotIn('shift', L.stack_signature(self.ST))           # older jobs compare the same
+        self.assertTrue(L.only_shifted(L.stack_signature(self.ST), L.stack_signature(up)))
+        self.assertFalse(L.only_shifted(L.stack_signature(self.ST), L.stack_signature(self.ST)))
+        self.assertFalse(L.only_shifted(L.stack_signature(self.ST), L.stack_signature(dict(up, riser={'urn': 'r'}))))
+        self.assertFalse(L.only_shifted(None, L.stack_signature(up)))
+
+    def test_saved_shift(self):
+        self.assertEqual(L.saved_shift({'op1_shift': [0, 0, -4]}, 'op1'), (0, 0, -4))
+        self.assertEqual(L.saved_shift({'op2_raise': 0.32}, 'op2'), (0, 0, 0.32))      # Raise part, before 0.44.8
+        for rec in (None, {}, {'op2_shift': None, 'op2_raise': 0.0}, {'op2_shift': 'x'}, {'op2_shift': [1]}):
+            self.assertIsNone(L.saved_shift(rec, 'op2'))
+
 
 if __name__ == '__main__':
     unittest.main()

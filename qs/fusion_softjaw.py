@@ -28,7 +28,7 @@ from . import names as nm
 from . import ops as qo
 from . import softjaw as SJ
 from . import trail
-from .library import Library, softjaw_zero
+from .library import Library, softjaw_zero, with_shift, saved_shift
 from .fusion_register import library_path, open_library, active_design
 
 CMD_ID = 'QuickStack_SoftJaws'
@@ -612,7 +612,7 @@ class _Controller(object):
         self.design = active_design()
         self.lib = open_library()
         job = _job(self.design) if self.design else {}
-        self.stack = self.lib.stacks.get(job.get('stack_op2'))
+        self.stack = with_shift(self.lib.stacks.get(job.get('stack_op2')), saved_shift(job, 'op2'))
         self.jaw = self.lib.item(self.stack['jaws']['urn']) if self.stack and self.stack.get('jaws') else None
         self.held = _held(self.design) if self.design else None
         self.saved = job.get('softjaw') or {}

@@ -550,7 +550,7 @@ def _remember_pallet(design, name, on, attr=PALLET_ATTR):
 
 
 def _wcs_on_plate(setup, choice, groups, notes, design):
-    """WCS on the stack's plate, by choice: Plate Top Center or Table Top Center. False, with
+    """WCS on the stack's plate, by choice: Zero Point Top Center or Table Top Center. False, with
     nothing changed, when the stack has no such point or Fusion won't take it."""
     attr = {WCS_PALLET: PALLET_ATTR, WCS_PLATE_TOP: PLATE_TOP_ATTR}[choice]
     jo = (stack_plate_top if choice == WCS_PLATE_TOP else stack_base_origin)(groups or [])
@@ -604,10 +604,10 @@ def op1_offset_now():
 
 def _place_wcs(setup, choice, groups, flip, notes, design, root=None, axes=None, part=None):
     """A new setup's WCS and Part Attach Point. Attach point: where the stack sits on the machine.
-    WCS by choice: Table Top Center (there too), Plate Top Center (the plate's FM_WCS), Model Top Center (the part's side toward the
+    WCS by choice: Table Top Center (there too), Zero Point Top Center (the plate's FM_WCS), Model Top Center (the part's side toward the
     spindle in that op), Stock Top / Bottom Center (OP 1), or Model Bottom Center (OP 2 jobs that
     already have it: the side down on the jaws). flip: OP 2 and later. With a stack, the WCS axes
-    are always its plate's. Table or Plate Top with no stack plate falls back to Stock Top Center on OP 1
+    are always its plate's. Table or Zero Point Top with no stack plate falls back to Stock Top Center on OP 1
     and Model Top Center on OP 2. axes: (x, z) in the job for a later op whose part sits on a side
     (not the plain flip), used when there's no stack plate. A stack or part that isn't square to
     the job (a picked angled face) takes its WCS axes from its own faces (part: the Part

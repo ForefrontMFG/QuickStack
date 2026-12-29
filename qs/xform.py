@@ -281,8 +281,28 @@ def layout(stack, plate_frames, holder, holder_frames, jaw, jaw_frames, stock_w,
     return {'occ': occ, 'targets': targets, 'slide': slide, 'gap': gap}
 
 
-def layout_stack(stack, plate_frames, holder, holder_frames, jaw, jaw_frames, stock_w, drop=0.0,
-                 riser_frames=None, carriage_frames=None, adapter_frames=None):
+def layout_stack(stack, *args, **kw):
+    """The stack laid out, with the job's own shift of the stock / part (stack['shift']) applied."""
+    return shift_held(_layout_stack(stack, *args, **kw), stack.get('shift'))
+
+
+def shift_held(res, shift):
+    """Move what the stack holds (the 'stock' frame) by shift = (x, y, z) in cm along the machine's axes
+    (the plate's, at stack rotation 0); the plate, vise and jaws stay. 'across' is how much of it goes
+    across the jaws, so off the middle of the vise."""
+    if not shift or not any(shift):
+        return res
+    was = res['occ']['stock']
+    now = mul(trans(tuple(shift)), was)
+    name = res['targets']['stock'][0]
+    out = dict(res, occ=dict(res['occ'], stock=now), targets=dict(res['targets'], stock=(name, now)))
+    y = axis(was, 1)
+    out['across'] = abs(sum(shift[k] * y[k] for k in range(3))) if 'jaw1' in res['occ'] else 0.0
+    return out
+
+
+def _layout_stack(stack, plate_frames, holder, holder_frames, jaw, jaw_frames, stock_w, drop=0.0,
+                  riser_frames=None, carriage_frames=None, adapter_frames=None):
     """layout() for one vise, or both vises of a two-vise stack (stack['plate2'])."""
     if not stack.get('plate2'):
         res = layout(stack, plate_frames, holder, holder_frames, jaw, jaw_frames, stock_w, drop,

@@ -78,7 +78,34 @@ def first_join_base(ours, theirs):
 
 
 # What decides where a stack's pieces go. Not its name, notes or machine.
-_LAYOUT_KEYS = ('fixture', 'mount', 'adapter', 'plate', 'plate2', 'riser', 'jaws', 'offsets')
+_LAYOUT_KEYS = ('fixture', 'mount', 'adapter', 'plate', 'plate2', 'riser', 'jaws', 'offsets', 'shift')
+
+
+def with_shift(stack, shift):
+    """The stack as one job uses it: shift = that job's (x, y, z) in cm for what it holds (Adjust position
+    in Orient Part). A copy: the shift is never saved in the library."""
+    return dict(stack, shift=[float(v) for v in shift]) if stack and shift and any(shift) else stack
+
+
+def saved_shift(rec, key):
+    """(x, y, z) in cm saved with a job for op `key`, or None. Before 0.44.8 there was only Raise part."""
+    rec = rec or {}
+    try:
+        v = rec.get(key + '_shift') or (0.0, 0.0, rec.get(key + '_raise') or 0.0)
+        v = tuple(float(x) for x in v)
+    except (TypeError, ValueError):
+        return None
+    return v if len(v) == 3 and any(v) else None
+
+
+def only_shifted(old_sig, new_sig):
+    """True when two stack signatures differ only in the job's shift."""
+    try:
+        a, b = json.loads(old_sig), json.loads(new_sig)
+    except (TypeError, ValueError):
+        return False
+    differ = a.pop('shift', None) != b.pop('shift', None)
+    return differ and a == b
 
 
 def stack_signature(stack, holder=None):
@@ -90,6 +117,10 @@ def stack_signature(stack, holder=None):
             return {k: clean(x) for k, x in v.items() if clean(x) not in (None, '', False, 0, {})}
         return round(float(v), 6) if isinstance(v, (int, float)) and not isinstance(v, bool) else v
     out = clean({k: (stack or {}).get(k) for k in _LAYOUT_KEYS})
+    if not out.get('shift'):
+        out.pop('shift', None)                       # so jobs from before 0.44.8 compare the same
+    else:
+        out['shift'] = [round(float(v), 6) for v in out['shift']]
     out['centering'] = bool((holder or {}).get('centering', True))
     out['carriage'] = (holder or {}).get('carriage') or None
     return json.dumps(out, sort_keys=True)
@@ -106,7 +137,7 @@ WCS_STOCK_BOTTOM = 'stock_bottom'  # stock box, bottom center
 WCS_MODEL_BOTTOM = 'model_bottom'  # OP 2, 0.41 to 0.44.0: the part's side down on the jaws, center
 WCS_LABELS = {WCS_MODEL_TOP: 'Model Top Center',
               WCS_STOCK_TOP: 'Stock Top Center',
-              WCS_PLATE_TOP: 'Plate Top Center',
+              WCS_PLATE_TOP: 'Zero Point Top Center',
               WCS_PALLET: 'Table Top Center',
               WCS_STOCK_BOTTOM: 'Stock Bottom Center',
               WCS_MODEL_BOTTOM: 'Model Bottom Center'}

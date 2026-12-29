@@ -206,7 +206,7 @@ class MachineController(object):
                       'machine is set up differently from the rest of the shop.\n'
                       'Model Top Center: the part\'s box, top center. Stock Top Center / Stock Bottom Center: the '
                       'stock box.\n'
-                      'Plate Top Center: the top center of the zero-point plate (its FM_WCS).\n'
+                      'Zero Point Top Center: the top center of the zero-point plate (its FM_WCS).\n'
                       'Table Top Center: where the stack\'s bottom plate sits on the machine, the '
                       'FM_PlateMount of the plate the stack sits on (adapter or zero-point plate), with '
                       'its X, Y and Z. OP 2\'s WCS is picked for each job in Orient Part.')
@@ -221,7 +221,7 @@ class MachineController(object):
         dd.tooltip = ('Where the setup that cuts the soft jaws puts X0 Y0 Z0.\n'
                       'Top center of the jaws: set it on the jaws each time; pick its offset yourself.\n'
                       'Same zero and offset as OP 1: for a zero that stays on the plate. Needs OP 1 WCS set to '
-                      'Plate Top Center or Table Top Center.')
+                      'Zero Point Top Center or Table Top Center.')
         _label_above(i, 'notes', 'Notes')
         _wide(i.addStringValueInput('notes', '', ''))
         _label_above(i, 'delete', 'Delete this machine')

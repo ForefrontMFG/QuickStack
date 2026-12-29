@@ -16,7 +16,7 @@ import adsk.fusion
 from . import orient as om
 from . import dovetail as dt
 from . import names as nm
-from .library import (Library, stack_signature, op1_wcs, machine_wcs, op2_wcs, op2_wcs_choices, WCS_LABELS,
+from .library import (Library, stack_signature, with_shift, saved_shift, only_shifted, op1_wcs, machine_wcs, op2_wcs, op2_wcs_choices, WCS_LABELS,
                       OP2_OFFSETS, op2_offset, WORK_OFFSETS, op1_offset, offset_label)
 from . import ops as qo
 from . import defaults as qd
@@ -570,12 +570,28 @@ class OrientController(object):
                         'Existing setups are not changed.'
             return d
 
+        def shift_inputs(k, label):
+            own = self.last_rec if self.built else {}    # a position for this part: not another job's
+            was = saved_shift(own, k)
+            ab = i.addBoolValueInput(k + '_adj', 'Adjust position', True, '', was is not None)
+            ab.tooltip = ('Move what {} holds away from its usual place on the stack, for this job only.\n'
+                          'X, Y and Z are the machine\'s, as you stand at it. The plate, vise and a zero on the '
+                          'plate stay where they are on the machine.'.format(label))
+            for n_, ax_ in enumerate('XYZ'):
+                v = i.addValueInput(k + '_s' + ax_.lower(), 'Shift ' + ax_, units,
+                                    adsk.core.ValueInput.createByReal(was[n_] if was else 0.0))
+                v.tooltip = {'X': 'Plus is toward machine X+, minus toward X-.',
+                             'Y': 'Plus is toward machine Y+, minus toward Y-.',
+                             'Z': 'Plus is up (spacers or parallels under it), minus is down (a bar pushed '
+                                  'into a collet).'}[ax_]
+
         i.addDropDownCommandInput('stack_prep', 'Prep', dd).tooltip = 'Prep stack (holds the raw block)'
         fusion_pictures.add_input(i, 'pic_prep')
         prep_ops = self.seeded and (self.last_rec.get('ops') or {}).get('prep')
         i.addTextBoxCommandInput('tpl_prep', 'Template', PARENT_OPS + ' (resized to this dovetail)' if prep_ops
                                  else os.path.basename(prep_file) if prep_file
                                  else 'Not set (Settings > Dovetail prep template)', 1, True)
+        shift_inputs('prep', 'Prep')
         i.addDropDownCommandInput('stack', 'OP 1', dd).tooltip = 'OP 1 stack'
         fusion_pictures.add_input(i, 'pic_op1')
         tpl_dd('op1', 'Template')
@@ -602,6 +618,7 @@ class OrientController(object):
         dv = i.addIntegerSpinnerCommandInput('dvpct', 'DT %', 50, 100, 1, min(100, max(50, dv_start)))
         dv.tooltip = ('Dovetail width as a % of the stock. 5th Axis recommends at least 75%. Flats are kept '
                       'at .250" minimum.')
+        shift_inputs('op1', 'OP 1')
         for n in range(2, qo.MAX_OPS + 1):
             k = qo.key(n)
             i.addDropDownCommandInput('stack_' + k, qo.name(n), dd).tooltip = \
@@ -645,16 +662,13 @@ class OrientController(object):
                                  adsk.core.ValueInput.createByReal(own.get(k + '_grip') or 0.0))
             gw.tooltip = ('Width of the part where the jaws touch it in {}. 0 uses the part\'s full width.\n'
                           'Type it in when the jaws hold a narrower section.'.format(qo.name(n)))
-            rs = i.addValueInput(k + '_raise', 'Raise part', units,
-                                 adsk.core.ValueInput.createByReal(own.get(k + '_raise') or 0.0))
-            rs.tooltip = ('Hold the part this far above where it would sit in {} (spacers or parallels under '
-                          'it).'.format(qo.name(n)))
+            shift_inputs(k, qo.name(n))
             wd = i.addDropDownCommandInput(k + '_wcs', 'WCS', dd)
             saved_wcs = qd.op_start(n, 'wcs', self.last_rec, self.built, self.qs_cfg)
             for wk in op2_wcs_choices(saved_wcs):
                 wd.listItems.add(WCS_LABELS[wk], wk == saved_wcs)
             wd.tooltip = ('Where the {0} setup puts X0 Y0 Z0.\n'
-                          'Plate Top Center: the top center of the zero-point plate the {0} stack sits on (its '
+                          'Zero Point Top Center: the top center of the zero-point plate the {0} stack sits on (its '
                           'FM_WCS).\n'
                           'Table Top Center: where that plate sits on the machine, so its bottom center (its '
                           'FM_PlateMount). Both need a {0} stack; without one Model Top Center is used.\n'
@@ -856,7 +870,44 @@ class OrientController(object):
         tp = self.inputs.itemById('tpl_prep')
         if tp is not None:
             tp.isVisible = kind == nm.GRIP_DOVETAIL    # that template is for dovetail vise jaws
+        self._shift_visibility()
         self._pictures()
+
+    def _shift_visibility(self):
+        """Adjust position under each op that has a stack; its X, Y and Z while it's ticked. Not on a
+        dovetail fixture: the dovetail and pin decide where that block sits."""
+        i = self.inputs
+        later = [k for _, k in self._later()]
+        for k in ['prep', 'op1'] + qo.all_later_keys():
+            box = i.itemById(k + '_adj')
+            if box is None:
+                continue
+            if k == 'op1':
+                on = self._stack() is not None and self._grip()['type'] != nm.GRIP_FIXTURE
+            elif k == 'prep':
+                on = i.itemById('stack_prep').isVisible and self._extra_stack(k) is not None
+            else:
+                on = k in later and self._extra_stack(k) is not None
+            box.isVisible = on
+            for ax in 'xyz':
+                i.itemById(k + '_s' + ax).isVisible = on and box.value
+
+    def _op_shift(self, key):
+        """(x, y, z) in cm from the op's Adjust position, or None."""
+        box = self.inputs.itemById(key + '_adj')
+        if box is None or not box.isVisible or not box.value:
+            return None
+        v = tuple(self.inputs.itemById(key + '_s' + ax).value for ax in 'xyz')
+        return v if any(abs(x) > 1e-9 for x in v) else None
+
+    def _shift_text(self, shift):
+        return ', '.join('{} {}'.format(a, self._fmt(v)) for a, v in zip('XYZ', shift) if abs(v) > 1e-9)
+
+    def _across_note(self, label, res):
+        """A line for the message when a shift takes the part off the middle of hard jaws."""
+        off = (res or {}).get('across') if isinstance(res, dict) else None
+        return '⚠ {}: the shift moves it {} across the jaws, so they no longer meet it on both sides.'.format(
+            label, self._fmt(off)) if off and off > 1e-4 else ''
 
     def _pictures(self):
         """Each stack's picture under its list, while that list is showing and the stack has one
@@ -1027,7 +1078,7 @@ class OrientController(object):
             i.itemById('tpl_' + k).isVisible = on and self._extra_stack(k) is not None
             st = self._extra_stack(k)
             i.itemById(k + '_grip').isVisible = on and bool((st or {}).get('jaws')) and not _soft_stack(self.lib, st)
-            i.itemById(k + '_raise').isVisible = on and st is not None
+        self._shift_visibility()
         i.itemById('tpl_softjaw').isVisible = count >= 2 and _soft_stack(self.lib, self._extra_stack('op2'))
         self._pictures()
 
@@ -1451,14 +1502,14 @@ class OrientController(object):
             else:
                 point, ax, ay, az, width = qo.held_pose(part_lo, part_hi, pose, self._op_turn(key))
             width = self._op_value(key, '_grip') or width
-            up = self._op_value(key, '_raise')
-            point = tuple(point[k] - up * az[k] for k in range(3))     # the stack sits that much lower
             held = X.held_frame(S, point, ax, ay, az)
             if pose != qo.POSE_TOP or self._op_turn(key) or self._op_x_dir(key) is not None:
                 # Not the plain flip: a setup without a stack plate takes its WCS axes from this.
                 self.held_axes[key] = (X.axis(held, 0), X.axis(held, 2))
             if self._extra_stack(key):
                 wanted[key] = (self._extra_stack(key), width, held)
+        # Adjust position: this job's own shift. It counts as an edit to the stack, so it's laid out again.
+        wanted = {k: (with_shift(st, self._op_shift(k)), width, held) for k, (st, width, held) in wanted.items()}
         self.extra_placed = {}
         self.held_frames = {}
         self.kept = {}
@@ -1545,14 +1596,18 @@ class OrientController(object):
                 # have been: lay the same pieces out again.
                 try:
                     before = _plate_dirs(design, key)
-                    if fusion_stack.reposition_stack(design, self.lib, st, width, 0.0, key=key, held=held):
+                    res = fusion_stack.reposition_stack(design, self.lib, st, width, 0.0, key=key, held=held)
+                    if res:
+                        if not soft and self._across_note(label, res):
+                            notes.append(self._across_note(label, res))
                         self.extra_placed[key], self.held_frames[key], self.kept[key] = st, held, True
                         self.widths[key], self.sigs[key] = width, sig
                         after = _plate_dirs(design, key)
                         if before and after and any(abs(a - b) > 1e-4 for a, b in zip(before, after)):
                             self.turned.add(key)
-                        notes.append('{} stack "{}" set as it is in the library now.{}'.format(
-                            label, st['name'], ' Run Soft Jaws again: the jaws moved.' if soft else ''))
+                        notes.append('{} stack "{}" {}.{}'.format(
+                            label, st['name'], 'moved to the position set here'
+                            if only_shifted(old_sigs.get(key), sig) else 'set as it is in the library now', ' Run Soft Jaws again: the jaws moved.' if soft else ''))
                         continue
                 except Exception as ex:
                     trail.step('{} re-set after an edit failed ({}), rebuilding'.format(key, ex))
@@ -1561,7 +1616,10 @@ class OrientController(object):
             if same and old_w.get(key) is not None and abs(old_w[key] - width) > 1e-4:
                 # Same stack, different width (e.g. a wider block): lay the jaws out again in place.
                 try:
-                    if fusion_stack.reposition_stack(design, self.lib, st, width, 0.0, key=key, held=held):
+                    res = fusion_stack.reposition_stack(design, self.lib, st, width, 0.0, key=key, held=held)
+                    if res:
+                        if not soft and self._across_note(label, res):
+                            notes.append(self._across_note(label, res))
                         self.extra_placed[key], self.held_frames[key], self.kept[key] = st, held, True
                         self.widths[key], self.sigs[key] = width, sig
                         if _turned(old_held[key], held):
@@ -1611,7 +1669,9 @@ class OrientController(object):
                 take_out(key)
             try:
                 trail.step('OK: placing {} stack {}'.format(key, st['name']))
-                fusion_stack.place_stack(design, self.lib, st, width, 0.0, key=key, held=held)
+                res = fusion_stack.place_stack(design, self.lib, st, width, 0.0, key=key, held=held)
+                if not soft and self._across_note(label, res):
+                    notes.append(self._across_note(label, res))
                 self.extra_placed[key], self.held_frames[key] = st, held
                 self.widths[key], self.sigs[key] = width, sig
                 notes.append('{} stack "{}" placed.'.format(label, st['name']))
@@ -1693,6 +1753,10 @@ class OrientController(object):
         if clamp:
             lines.append('Jaws close on {} (vise range {:.1f}-{:.1f} mm, jaw position {})'.format(
                 self._fmt(dv.width if dv else sy), clamp[0] * 10, clamp[1] * 10, st['jaws']['position']))
+        for k in ['prep', 'op1'] + [k_ for _, k_ in self._later()]:
+            if self._op_shift(k):
+                lines.append('{} shifted {}'.format('Prep' if k == 'prep' else qo.name(qo.number(k)),
+                                                    self._shift_text(self._op_shift(k))))
         m = self._machine()
         if m and not self.built:                      # a built job's OP 1 keeps the WCS it has
             from . import defaults as qd
@@ -1744,6 +1808,8 @@ class OrientController(object):
             self._load_stacks()
             self._dv_visibility()
             self._follow_offsets(machine_changed=True)
+        elif inp.id.endswith('_adj'):
+            self._shift_visibility()
         elif inp.id.endswith('_offset'):
             now = self._op1_offset() if inp.id == 'op1_offset' else self._op_offset(inp.id[:-len('_offset')])
             if now != self._filled.get(inp.id):        # picked by the user, not filled in by QuickStack
@@ -1949,16 +2015,18 @@ class OrientController(object):
             job.update({'stack_' + k: (self._extra_stack(k) or {}).get('id'), k + '_wcs': self._op_wcs(k),
                         k + '_offset': self._op_offset(k), k + '_pose': self._op_pose(k),
                         k + '_turn': qo.TURNS[self._op_turn(k)],
-                        k + '_grip': self._op_value(k, '_grip'), k + '_raise': self._op_value(k, '_raise'),
+                        k + '_grip': self._op_value(k, '_grip'),
                         k + '_face_n': list(self._op_face_normal(k) or []) or None,
                         k + '_x_dir': list(self._op_x_dir(k) or []) or None})
+        for k in ['prep', 'op1'] + qo.all_later_keys():
+            job[k + '_shift'] = list(self._op_shift(k) or []) or None
         # Keep what other commands saved on the job (Soft Jaws' depth, tool and gap).
         try:
             prev = json.loads(design.attributes.itemByName(ATTR, 'job').value)
         except Exception:
             prev = {}
         for key, val in prev.items():
-            if key not in job:
+            if key not in job and not key.endswith('_raise'):     # now part of the op's _shift
                 job[key] = val
         if 'softjaw' not in job:                  # New From Job: the parent's Soft Jaws settings
             try:
@@ -1983,6 +2051,7 @@ class OrientController(object):
         saved_where = _save(design, 'QuickStack: oriented')
         stack_note, stack_err = '', None
         if stack and moved:
+            stack = with_shift(stack, self._op_shift('op1'))
             try:
                 trail.step('OK: placing stack {}'.format(stack['name']))
                 res = None
@@ -2012,6 +2081,8 @@ class OrientController(object):
                         self._fmt(res['span']),
                         '; stock only {} long, check it reaches both'.format(self._fmt(plan.size[0]))
                         if plan.size[0] < res['span'] else '')
+                if self._across_note('OP 1', res):
+                    stack_note += '\n' + self._across_note('OP 1', res)
                 self._op1_stock_frame = res['occ']['stock']
                 trail.step('OK: saving after the stack')
                 _save(design, 'QuickStack: stack placed')

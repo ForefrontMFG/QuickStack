@@ -125,7 +125,7 @@ class _Controller(object):
         drop('op1_wcs', 'OP 1 WCS', [(k, WCS_LABELS[k]) for k in OP1_WCS], d['op1_wcs'],
              'Where new OP 1 setups put X0 Y0 Z0, on every machine that doesn\'t have its own choice in '
              'Machine.\nModel Top Center: the part\'s box, top center.\nStock Top / Bottom Center: the stock.\n'
-             'Plate Top Center: the top center of the zero-point plate (its FM_WCS).\n'
+             'Zero Point Top Center: the top center of the zero-point plate (its FM_WCS).\n'
              'Table Top Center: where the stack\'s bottom plate sits on the machine (FM_PlateMount).\n'
              'Setups that already exist are not changed.')
         self._own_wcs(g)
