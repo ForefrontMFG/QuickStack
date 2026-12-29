@@ -73,16 +73,93 @@ class DogBoneAndLevelTests(unittest.TestCase):
 
     def test_levels_flat_bottom(self):
         lv = S.levels(1.0, 1.0, 3)
-        self.assertEqual(len(lv), 3)
+        self.assertEqual(len(lv), 5)                 # just inside both ends, and three between
         self.assertTrue(all(f == 1.0 for _, f in lv))
         self.assertTrue(all(0 < d < 1.0 for d, _ in lv))
 
     def test_levels_with_boss(self):
-        lv = S.levels(1.0, 1.5, 2, clearance=0.02)
-        self.assertEqual([f for _, f in lv], [1.0, 1.0, 1.25, 1.52])
-        self.assertTrue(all(1.0 < d < 1.5 for d, _ in lv[2:]))
+        lv = [(d, f) for d, f in S.levels(1.0, 1.5, 2, clearance=0.02) if d > 1.0]
+        # Each outline goes down to where the next one takes over; clearance under the tip.
+        self.assertEqual([round(f, 6) for _, f in lv], [1.125, 1.375, 1.499, 1.52])
+        self.assertTrue(all(d < 1.5 for d, _ in lv))
         with self.assertRaises(ValueError):
             S.levels(0.0, 0.5, 2)
+
+    def test_levels_boss_step_has_clearance(self):
+        lv = S.levels(1.0, 2.0, 1, clearance=0.02, changes=[1.2])
+        self.assertAlmostEqual(dict(lv)[1.2 - S.EDGE], 1.22)
+        self.assertAlmostEqual(lv[-1][1], 2.02)
+
+
+def rect(x0, y0, x1, y1):
+    return [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+
+
+class ShapeChangeTests(unittest.TestCase):
+    """The user's sample part, "Quickstack softjaw test" (inches in the file, cm here): held 1.000"
+    deep, a .738 x .319 neck down to .750" and a 1.700 x .700 flange below it."""
+    NECK = [(x * 2.54, y * 2.54) for x, y in rect(.112, -.115, .85, .203)]
+    FLANGE = [(x * 2.54, y * 2.54) for x, y in rect(-.85, -.35, .85, .35)]
+
+    def plan(self, slices, flange_at=0.75):
+        lv = S.levels(2.54, 2.54, slices, changes=[-1.905, 2.54 * flange_at, 2.54])
+        out = [([self.FLANGE if d > 2.54 * flange_at else self.NECK], f) for d, f in lv]
+        return lv, out, S.needed(out)
+
+    def test_flange_is_found_with_one_section(self):
+        lv, secs, keep = self.plan(1)
+        self.assertEqual([secs[i] for i in keep], [([self.FLANGE], 2.54)])     # one clean pocket
+
+    def test_thin_flange_is_found(self):
+        for slices in (1, 3, 9):
+            lv, secs, keep = self.plan(slices, flange_at=0.99)
+            self.assertEqual([secs[i][0] for i in keep], [[self.FLANGE]])
+
+    def test_sloped_wall_seen_at_both_ends(self):
+        lv = S.levels(2.0, 2.0, 1, changes=[0.5, 1.5])
+        got = [round(d, 6) for d, _ in lv]
+        self.assertEqual(got, [0.001, 0.499, 0.501, 1.0, 1.499, 1.501, 1.999])
+
+    def test_changes_close_together(self):
+        lv = S.levels(1.0, 1.0, 1, changes=[0.5, 0.5001, 0.9999])
+        self.assertEqual([round(d, 6) for d, _ in lv], [0.001, 0.499, 0.501, 0.999])
+
+    def test_both_kept_when_each_sticks_out(self):
+        self.assertEqual(S.needed([([rect(0, 0, 4, 1)], 1.0), ([rect(1, -1, 2, 2)], 1.0)]), [0, 1])
+
+    def test_small_deep_boss_keeps_the_wide_outline(self):
+        wide, boss = [rect(0, 0, 4, 4)], [rect(1, 1, 2, 2)]
+        self.assertEqual(S.needed([(wide, 1.0), (boss, 1.5)]), [0, 1])
+        self.assertEqual(S.needed([(boss, 1.0), (wide, 1.5)]), [1])            # the deep one takes it all
+
+    def test_two_feet(self):
+        feet = [rect(0, 0, 1, 1), rect(3, 0, 4, 1)]
+        self.assertEqual(S.needed([(feet, 1.0), ([rect(0, 0, 4, 1)], 1.0)]), [1])
+        self.assertEqual(S.needed([(feet, 1.0), ([rect(0, 0, 2, 1)], 1.0)]), [0, 1])
+
+    def test_narrow_notch_is_not_covered(self):
+        # A notch between the points of the other outline: only its own points show it.
+        notched = [(0, 0), (4, 0), (4, 2), (2.1, 2), (2.1, 1), (1.9, 1), (1.9, 2), (0, 2)]
+        self.assertFalse(S.covers(notched, rect(0, 0, 4, 2)))
+        self.assertTrue(S.covers(rect(0, 0, 4, 2), notched))
+
+    def test_section_without_outline_is_kept(self):
+        self.assertEqual(S.needed([([], 1.0), ([rect(0, 0, 1, 1)], 1.0)]), [0, 1])
+
+
+class RestingFaceTests(unittest.TestCase):
+    def test_covered_underside_is_not_it(self):
+        faces = [(1.19, 0.0), (1.02, 1.0)]                       # the underside is bigger but covered
+        self.assertEqual(S.resting_face(faces, lambda k: (0.0, 1.0)[k]), 1.0)
+
+    def test_plate_with_a_boss(self):
+        self.assertEqual(S.resting_face([(0.2, 1.0), (5.0, 0.0)], lambda k: 1.0), 0.0)
+
+    def test_only_asks_while_it_matters(self):
+        asked = []
+        S.resting_face([(0.1, 1.0), (5.0, 0.0), (0.2, 2.0)], lambda k: asked.append(k) or 1.0)
+        self.assertEqual(asked, [1])
+        self.assertIsNone(S.resting_face([], None))
 
 
 class DetailTests(unittest.TestCase):
