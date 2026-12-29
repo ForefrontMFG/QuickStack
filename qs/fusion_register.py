@@ -7,6 +7,7 @@ import traceback
 import adsk.core
 import adsk.fusion
 
+from . import dovetail as dt
 from . import names as nm
 from . import rig as R
 from .library import Library, LibraryError, DEFAULT_PATH, atomic_write_json
@@ -220,6 +221,21 @@ def _build(cmd):
     ins.tooltip = ('How far the lip\'s tip (what actually touches the stock) is back from the sharp '
                    'corner where the jaw top meets the 45° face, measured across the jaw. 0 if the '
                    'corner is sharp; the chamfer size if it is broken.')
+    low = inputs.addValueInput('low_inset', 'Below the step: jaw face sticks in', units,
+                               adsk.core.ValueInput.createByReal((existing or {}).get('low_inset_cm', 0.0)))
+    low.tooltip = ('How far the jaw\'s flat face below the step sticks in past the edge of the step, on each jaw. '
+                   'Only used by stacks that hold the part down there (Stock sits on: Top of jaw base), so the '
+                   'jaws close on the part\'s real width. 0 if the face is straight up and down.')
+    dv = inputs.addBoolValueInput('dovetail', 'Holds the stock by a dovetail', True, '',
+                                  bool((existing or {}).get('dovetail')))
+    dv.tooltip = ('A post with a small 60° dovetail and a pin, such as a DTS-8. Jobs that use it in OP 1 get a '
+                  'Prep setup that cuts the matching dovetail and pin slot into the raw block.\n'
+                  'FM_Mount must be in the middle of its flat top, X along the dovetail, with the clamp on the -Y '
+                  'side.')
+    for key, label, start, tip in dt.FIELDS:
+        v = inputs.addValueInput('dv_' + key, label, units, adsk.core.ValueInput.createByReal(
+            ((existing or {}).get('dovetail') or {}).get(key, start)))
+        v.tooltip = tip
     car = inputs.addDropDownCommandInput('carriage', 'Sliding carrier', adsk.core.DropDownStyles.TextListDropDownStyle)
     carriages = {c['name']: c['urn'] for c in lib.of_kind(nm.CARRIAGE)}
     carriage_keys = {c['name']: c.get('joint_origins', []) for c in lib.of_kind(nm.CARRIAGE)}
@@ -269,6 +285,13 @@ def _grip(inputs):
     return None
 
 
+def _dovetail(inputs):
+    """The dovetail sizes typed in for a dovetail fixture, or None."""
+    if _kind(inputs) != nm.FIXTURE or not inputs.itemById('dovetail').value:
+        return None
+    return {key: inputs.itemById('dv_' + key).value for key, _, _, _ in dt.FIELDS}
+
+
 def _kind(inputs):
     label = inputs.itemById('kind').selectedItem.name
     return next(k for k, lab in KIND_ITEMS if lab == label)
@@ -313,6 +336,16 @@ def _problems(inputs, state):
                                           doc.dataFile.id if doc.dataFile else None)
         if w:
             warns.append(w)
+    dv = _dovetail(inputs)
+    if dv is not None:
+        try:
+            dt.clean(dv)
+        except ValueError as ex:
+            errs.append(str(ex))
+        from . import fusion_fixcache
+        low = dt.stud_problem(fusion_fixcache.origin_frames(design.rootComponent))
+        if low:
+            errs.append(low)
     if kind == nm.VISE:
         warns.extend(R.carrier_warnings(_rigged_jaws_on(design),
                                       inputs.itemById('carriage').selectedItem.name != '(none)',
@@ -351,6 +384,10 @@ def _refresh(inputs, state):
     dove = kind == nm.HARD_JAW and inputs.itemById('grip').selectedItem.name == nm.GRIP_LABELS[nm.GRIP_DOVETAIL]
     inputs.itemById('edge_floor').isVisible = dove
     inputs.itemById('edge_inset').isVisible = dove
+    inputs.itemById('low_inset').isVisible = kind == nm.HARD_JAW and not dove
+    inputs.itemById('dovetail').isVisible = kind == nm.FIXTURE
+    for key, _, _, _ in dt.FIELDS:
+        inputs.itemById('dv_' + key).isVisible = _dovetail(inputs) is not None
     inputs.itemById('ranges').isVisible = kind in nm.JAWED
     inputs.itemById('centering').isVisible = kind == nm.VISE
     inputs.itemById('carriage').isVisible = kind == nm.VISE
@@ -415,6 +452,9 @@ class _Execute(adsk.core.CommandEventHandler):
                 grip=_grip(inputs) if kind == nm.HARD_JAW else None,
                 ranges_cm=nm.parse_ranges(inputs.itemById('ranges').value) if kind in nm.JAWED else None,
                 centering=inputs.itemById('centering').value,
+                dovetail=_dovetail(inputs),
+                low_inset_cm=max(0.0, inputs.itemById('low_inset').value) if inputs.itemById('low_inset').isVisible
+                else 0.0,
                 carriage=self.state['carriages'].get(inputs.itemById('carriage').selectedItem.name)
                 if kind == nm.VISE else None)
             lib.save()

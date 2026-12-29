@@ -5,6 +5,7 @@ Orient screen -> stock sized by the machine's rule (StockX/Y/Z, FM_Stock) -> job
 """
 
 import json
+import math
 import re
 import os
 import traceback
@@ -13,9 +14,12 @@ import adsk.core
 import adsk.fusion
 
 from . import orient as om
+from . import dovetail as dt
 from . import names as nm
-from .library import Library, stack_signature, op1_wcs, machine_wcs, op2_wcs, op2_wcs_choices, WCS_LABELS, OP2_OFFSETS, op2_offset
+from .library import (Library, stack_signature, op1_wcs, machine_wcs, op2_wcs, op2_wcs_choices, WCS_LABELS,
+                      OP2_OFFSETS, op2_offset, WORK_OFFSETS, op1_offset, offset_label)
 from . import ops as qo
+from . import defaults as qd
 from . import fusion_pictures, pictures
 from .fusion_register import library_path, open_library
 from . import trail
@@ -191,7 +195,7 @@ def _new_job(source, panel_file, templates=None, seed=None, job_name=None, part_
                 if dlg.showOpen() != adsk.core.DialogResults.DialogOK:
                     return
                 path = dlg.filename
-            name = job_name or os.path.splitext(os.path.basename(path))[0]
+            name = job_name or _new_job_name(os.path.splitext(os.path.basename(path))[0])
         elif source == SRC_OPEN:
             design = adsk.fusion.Design.cast(app.activeDocument.products.itemByProductType('DesignProductType'))
             if design is None:
@@ -201,7 +205,7 @@ def _new_job(source, panel_file, templates=None, seed=None, job_name=None, part_
                 ui.messageBox('That is already a QuickStack job. Use Orient Part on it instead.', 'QuickStack')
                 return
             bodies = _source_bodies(design)
-            name = job_name or re.sub(r' v\d+$', '', app.activeDocument.name)   # drop Fusion's version suffix
+            name = job_name or _new_job_name(re.sub(r' v\d+$', '', app.activeDocument.name))   # no version suffix
         else:
             if panel_file is None:
                 ui.messageBox('Open the folder with the design in the Data Panel first.', 'QuickStack')
@@ -215,7 +219,7 @@ def _new_job(source, panel_file, templates=None, seed=None, job_name=None, part_
             finally:
                 if ours:               # never close a design the user already had open
                     src_doc.close(False)
-            name = panel_file.name
+            name = job_name or _new_job_name(panel_file.name)
         if bodies is not None and not bodies:
             ui.messageBox('No visible solid bodies found to copy.', 'QuickStack')
             return
@@ -293,6 +297,13 @@ def _new_job(source, panel_file, templates=None, seed=None, job_name=None, part_
         ui.messageBox('New Job failed:\n' + traceback.format_exc(), 'QuickStack')
 
 
+def _new_job_name(part_name):
+    """The part's file name plus what Settings adds to job names."""
+    from .fusion_register import load_config
+    from .names import job_file_name
+    return job_file_name(part_name, load_config().get('job_ending'))
+
+
 def _job_in_place(app):
     """New Job with no copy: the open design becomes the job. Its visible bodies and top-level
     components move into a new Part component (Orient turns and moves that); hidden bodies,
@@ -360,7 +371,7 @@ def _job_in_place(app):
         ui.messageBox('Fusion would not move anything into the Part component, so nothing was '
                       'changed. Use "The open design (a copy)" instead.', 'QuickStack')
         return
-    name = re.sub(r' v\d+$', '', doc.name)                    # drop Fusion's version suffix
+    name = _new_job_name(re.sub(r' v\d+$', '', doc.name))     # drop Fusion's version suffix
     design.attributes.add(ATTR, 'source_name', name or 'QuickStack Job')
     design.attributes.add(ATTR, 'export_fresh', '1')
     design.attributes.add(ATTR, 'in_place', '1')
@@ -568,6 +579,13 @@ class OrientController(object):
         i.addDropDownCommandInput('stack', 'OP 1', dd).tooltip = 'OP 1 stack'
         fusion_pictures.add_input(i, 'pic_op1')
         tpl_dd('op1', 'Template')
+        o1 = i.addDropDownCommandInput('op1_offset', 'Offset', dd)
+        op1_off = qd.op1_offset_start(self.last_rec, self.built, self._machine())
+        for on, label in WORK_OFFSETS:
+            o1.listItems.add(label, on == op1_off)
+        o1.tooltip = ('Work offset for the OP 1 setup (its WCS Offset). A new job starts with the machine\'s.\n'
+                      'Set when the setup is made, and again whenever you change it here (until then one you set by '
+                      'hand in the setup is kept).')
         # Dovetail jaws can also hold plain flat stock: sitting on the step at the bottom of the jaw's
         # dovetail, gripped by the lip edge (no dovetail cut, no Prep). Remembered per job.
         og = i.addDropDownCommandInput('op1grip', 'Grip', dd)
@@ -622,22 +640,34 @@ class OrientController(object):
                 tn.listItems.add(qo.turn_label(q), q == saved_turn)
             tn.tooltip = ('Spin the part on the jaws (counter-clockwise, seen from the spindle). 90° and 270° '
                           'make the jaws grip its other two sides; 180° turns it end for end.')
+            own = self.last_rec if self.built else {}    # sizes on this part: not another job's
+            gw = i.addValueInput(k + '_grip', 'Jaws close on', units,
+                                 adsk.core.ValueInput.createByReal(own.get(k + '_grip') or 0.0))
+            gw.tooltip = ('Width of the part where the jaws touch it in {}. 0 uses the part\'s full width.\n'
+                          'Type it in when the jaws hold a narrower section.'.format(qo.name(n)))
+            rs = i.addValueInput(k + '_raise', 'Raise part', units,
+                                 adsk.core.ValueInput.createByReal(own.get(k + '_raise') or 0.0))
+            rs.tooltip = ('Hold the part this far above where it would sit in {} (spacers or parallels under '
+                          'it).'.format(qo.name(n)))
             wd = i.addDropDownCommandInput(k + '_wcs', 'WCS', dd)
             saved_wcs = qd.op_start(n, 'wcs', self.last_rec, self.built, self.qs_cfg)
             for wk in op2_wcs_choices(saved_wcs):
                 wd.listItems.add(WCS_LABELS[wk], wk == saved_wcs)
             wd.tooltip = ('Where the {0} setup puts X0 Y0 Z0.\n'
-                          'Table Top Center: the FM_PlateMount of the plate the {0} stack sits on, with its '
-                          'X, Y and Z (needs a {0} stack; without one Model Top Center is used).\n'
+                          'Plate Top Center: the top center of the zero-point plate the {0} stack sits on (its '
+                          'FM_WCS).\n'
+                          'Table Top Center: where that plate sits on the machine, so its bottom center (its '
+                          'FM_PlateMount). Both need a {0} stack; without one Model Top Center is used.\n'
                           'Model Top Center: the center of the part\'s side that faces the spindle in {0} '
                           '(after the usual flip, OP 1\'s bottom).\n'
                           'Set when the {0} setup is made, and again whenever you change it here (until then a '
                           'WCS you set by hand in the setup is kept).'.format(qo.name(n)))
             od = i.addDropDownCommandInput(k + '_offset', 'Offset', dd)
-            saved_off = qd.op_start(n, 'offset', self.last_rec, self.built, self.qs_cfg)
+            saved_off = qd.later_offset_start(n, self.last_rec, self.built, self.qs_cfg, op1_off)
             for on, label in OP2_OFFSETS:
                 od.listItems.add(label, on == saved_off)
-            od.tooltip = ('Work offset for the {} setup (its WCS Offset). OP 1 is always G54.\n'
+            od.tooltip = ('Work offset for the {} setup (its WCS Offset). It starts above OP 1\'s, or above '
+                          'the OP 1 offset of the machine this op\'s stack is on.\n'
                           'Set when the setup is made, and again whenever you change it here.'.format(qo.name(n)))
         self._load_stacks()
         self._load_extra_stacks()
@@ -773,6 +803,9 @@ class OrientController(object):
     def _jaw_grip(self):
         """Grip dict of the selected stack's jaws (flat if no stack / no jaws)."""
         st = self._stack()
+        fx = nm.fixture_grip(self.lib.item(st.get('fixture'))) if st else None
+        if fx:
+            return fx                                  # a dovetail fixture: no jaws
         jaw = self.lib.item(st['jaws']['urn']) if st and st.get('jaws') else None
         return nm.grip_of(jaw)
 
@@ -814,14 +847,15 @@ class OrientController(object):
         og = self.inputs.itemById('op1grip')
         if og is not None:
             og.isVisible = self._jaw_grip()['type'] == nm.GRIP_DOVETAIL
-        dove = self._grip()['type'] == nm.GRIP_DOVETAIL
-        self.inputs.itemById('dvpct').isVisible = dove
+        kind = self._grip()['type']
+        self.inputs.itemById('dvpct').isVisible = kind == nm.GRIP_DOVETAIL
+        dove = kind in (nm.GRIP_DOVETAIL, nm.GRIP_FIXTURE)
         sp = self.inputs.itemById('stack_prep')
         if sp is not None:
             sp.isVisible = dove
         tp = self.inputs.itemById('tpl_prep')
         if tp is not None:
-            tp.isVisible = dove
+            tp.isVisible = kind == nm.GRIP_DOVETAIL    # that template is for dovetail vise jaws
         self._pictures()
 
     def _pictures(self):
@@ -854,6 +888,34 @@ class OrientController(object):
         inp = self.inputs.itemById(key + '_wcs')
         item = inp.selectedItem if inp else None
         return op2_wcs(next((k for k, lab in WCS_LABELS.items() if item is not None and lab == item.name), None))
+
+    def _op1_offset(self):
+        item = self.inputs.itemById('op1_offset').selectedItem
+        return op1_offset(next((n for n, label in WORK_OFFSETS if item is not None and label == item.name), None))
+
+    def _follow_offsets(self, machine_changed=False, picked=None):
+        """New job: OP 1's offset follows the machine, and later ops stay above it (or above the OP 1
+        offset of the machine their own stack is on), except where the user picked one or it came with
+        the job. Built job: only an op it doesn't have yet, when its stack is picked (picked: its key)."""
+        rec = self.last_rec
+        if self.built:
+            if picked not in qo.all_later_keys() or not qd.op_not_built(qo.number(picked), rec):
+                return
+            rec = {k: v for k, v in rec.items() if k != picked + '_offset'}
+
+        def put(iid, n):
+            if iid in self._manual or rec.get(iid) is not None:
+                return
+            self._filled[iid] = n
+            for item in self.inputs.itemById(iid).listItems:
+                if item.name == offset_label(n) and not item.isSelected:
+                    item.isSelected = True
+        if machine_changed:
+            put('op1_offset', qd.op1_offset_start(self.last_rec, self.built, self._machine()))
+        for n in ([qo.number(picked)] if self.built else range(2, qo.MAX_OPS + 1)):
+            st = self._extra_stack(qo.key(n)) or {}
+            base = qd.later_base(self._op1_offset(), self._machine(), self.lib.machines.get(st.get('machine')))
+            put(qo.key(n) + '_offset', qd.later_offset_start(n, rec, False, self.qs_cfg, base))
 
     def _op_offset(self, key):
         inp = self.inputs.itemById(key + '_offset')
@@ -937,6 +999,10 @@ class OrientController(object):
                 out.append('{}: {}.'.format(qo.name(n), ex))
         return out
 
+    def _op_value(self, key, suffix):
+        inp = self.inputs.itemById(key + suffix)
+        return max(0.0, inp.value) if inp is not None and inp.isVisible else 0.0
+
     def _op_turn(self, key):
         """Turn, as quarter turns (0-3)."""
         inp = self.inputs.itemById(key + '_turn')
@@ -959,6 +1025,9 @@ class OrientController(object):
             i.itemById(k + '_xkeep').isVisible = on and self._saved_x_dir(k) is not None and \
                 not i.itemById(k + '_xedge').selectionCount
             i.itemById('tpl_' + k).isVisible = on and self._extra_stack(k) is not None
+            st = self._extra_stack(k)
+            i.itemById(k + '_grip').isVisible = on and bool((st or {}).get('jaws')) and not _soft_stack(self.lib, st)
+            i.itemById(k + '_raise').isVisible = on and st is not None
         i.itemById('tpl_softjaw').isVisible = count >= 2 and _soft_stack(self.lib, self._extra_stack('op2'))
         self._pictures()
 
@@ -1226,6 +1295,8 @@ class OrientController(object):
         on the dovetail edge; 0 for flat jaws."""
         if grip['type'] == nm.GRIP_DOVETAIL or grip.get('edge_of') == 'dovetail':
             return grip['depth_cm']
+        if grip['type'] == nm.GRIP_FIXTURE:
+            return grip['depth_cm'] + grip['facing_cm']
         return 0.0
 
     def _fill_fixed(self, lo, hi, grip):
@@ -1242,7 +1313,14 @@ class OrientController(object):
                 inp.value = val
 
     def _plan(self, lo, hi, grip):
-        """Stock plan for the chosen stock mode. Raises ValueError when the part doesn't fit."""
+        """Stock plan for the chosen stock mode. Raises ValueError when the part doesn't fit. On a dovetail
+        fixture the sizes are the raw block's, and the plan is the stock Prep leaves (faced off)."""
+        plan = self._raw_plan(lo, hi, grip)
+        if grip['type'] == nm.GRIP_FIXTURE and getattr(plan, 'shape', 'box') == 'box':
+            dt.leave_facing(plan, grip['facing_cm'])
+        return plan
+
+    def _raw_plan(self, lo, hi, grip):
         mode, i = self._mode(), self.inputs
         val = lambda k: max(0.0, i.itemById(k).value)
         # Dovetail, or flat stock on the dovetail edge: either way the stock reaches one dovetail
@@ -1251,11 +1329,13 @@ class OrientController(object):
         if mode == om.MODE_REL_BOX:
             rule = self._rule()
             if dovetail:   # the dovetail (or the pocket the stock sits in) is below the material under the part
-                rule = om.StockRule(rule.xy, rule.top, rule.bottom + grip['depth_cm'], rule.round_to)
+                rule = om.StockRule(rule.xy, rule.top, rule.bottom + self._under_part(grip), rule.round_to)
             return om.plan_stock(lo, hi, rule)
         if mode == om.MODE_FIX_BOX:
             plan = om.plan_fixed_box(lo, hi, (val('fx'), val('fy'), val('fz')), val('top'))
-            if dovetail and plan.face_bottom < grip['depth_cm'] - 1e-9:
+            if dovetail and plan.face_bottom < self._under_part(grip) - 1e-9:
+                if grip['type'] == nm.GRIP_FIXTURE:
+                    raise ValueError('Not enough stock under the part for the dovetail.')
                 raise ValueError('Not enough stock under the part for the .080 dovetail.' if grip['type'] ==
                                  nm.GRIP_DOVETAIL else 'Not enough stock under the part to reach down into '
                                  'the dovetail jaws.')
@@ -1297,16 +1377,21 @@ class OrientController(object):
             holder = self.lib.item(st['fixture']) if st else None
             if holder is not None and holder['kind'] == nm.CHUCK:
                 raise ValueError('Chuck stacks can\'t be built yet (chuck support isn\'t finished).')
+            if grip['type'] == nm.GRIP_FIXTURE and getattr(plan, 'shape', 'box') != 'box':
+                raise ValueError('A dovetail fixture needs box stock (Relative or Fixed size box).')
             if (grip['type'] == nm.GRIP_DOVETAIL or grip.get('edge_of')) and getattr(plan, 'shape', 'box') != 'box':
                 raise ValueError('Dovetail jaws need box stock (Relative or Fixed size box).')
             if grip['type'] == nm.GRIP_DOVETAIL:
                 dv = om.size_dovetail(plan.size[1], grip, ratio, clamp)
+            elif grip['type'] == nm.GRIP_FIXTURE:
+                dv = dt.FixtureDovetail(plan.size[0], plan.size[1], grip['sizes'])
             elif st and st.get('jaws'):
                 om.check_flat_clamp(self._grip_width(plan, None), clamp)
         except ValueError as ex:
             sj = (st.get('jaws') or {}) if st else {}
             where = ' (jaws reversed)' if sj.get('reversed') or sj.get('position') == 'R' else ''
-            self.fit_error = '{}{} {}'.format(ex, where, self._fits_hint(plan.size[1], ratio))
+            hint = '' if grip['type'] == nm.GRIP_FIXTURE else self._fits_hint(plan.size[1], ratio)
+            self.fit_error = '{}{} {}'.format(ex, where, hint).strip()
             if strict:
                 raise ValueError(self.fit_error)
             if grip['type'] == nm.GRIP_DOVETAIL and getattr(plan, 'shape', 'box') == 'box':
@@ -1365,6 +1450,9 @@ class OrientController(object):
                 point, ax, ay, az, width = self._measured_pose(key, o, part_lo)
             else:
                 point, ax, ay, az, width = qo.held_pose(part_lo, part_hi, pose, self._op_turn(key))
+            width = self._op_value(key, '_grip') or width
+            up = self._op_value(key, '_raise')
+            point = tuple(point[k] - up * az[k] for k in range(3))     # the stack sits that much lower
             held = X.held_frame(S, point, ax, ay, az)
             if pose != qo.POSE_TOP or self._op_turn(key) or self._op_x_dir(key) is not None:
                 # Not the plain flip: a setup without a stack plate takes its WCS axes from this.
@@ -1400,6 +1488,8 @@ class OrientController(object):
             """Why this stack can't hold this width, or None."""
             if (self.lib.item(st.get('fixture')) or {}).get('kind') == nm.CHUCK:
                 return 'is a chuck stack; chuck support isn\'t finished yet.'
+            if nm.fixture_grip(self.lib.item(st.get('fixture'))):
+                return 'is a dovetail fixture: it can only hold OP 1, where Prep cuts the dovetail for it.'
             if nm.grip_of(jaw)['type'] == nm.GRIP_DOVETAIL:
                 return 'has dovetail jaws; pick a flat or soft-jaw stack.'
             try:
@@ -1576,10 +1666,20 @@ class OrientController(object):
             first = 'Stock from solid  {} × {} × {}'.format(self._fmt(sx), self._fmt(sy), self._fmt(sz))
         else:
             first = 'Stock  {} × {} × {}'.format(self._fmt(sx), self._fmt(sy), self._fmt(sz))
+        on_fixture = getattr(dv, 'on_fixture', False)
+        if on_fixture:
+            first = 'Raw block  {} × {} × {}'.format(self._fmt(sx), self._fmt(sy), self._fmt(sz + dv.facing))
         lines = [first,
                  'Part   {} × {} × {}'.format(self._fmt(hi[0] - lo[0]), self._fmt(hi[1] - lo[1]),
                                               self._fmt(hi[2] - lo[2]))]
-        if dv:
+        if on_fixture:
+            lines.append('Top stock {}   Part to fixture top {}'.format(
+                self._fmt(plan.face_top), self._fmt(plan.face_bottom - dv.depth)))
+            lines.append('Prep faces {}, then cuts a {} wide dovetail, {} tall{}'.format(
+                self._fmt(dv.facing), self._fmt(dv.width), self._fmt(dv.depth),
+                ', with the pin slot' if dv.pin_x else ''))
+            lines.extend('⚠ ' + w for w in dv.warnings)
+        elif dv:
             lines.append('Top stock {}   Under part (above flats) {}'.format(
                 self._fmt(plan.face_top), self._fmt(plan.face_bottom - dv.depth)))
             lines.append('Dovetail {} wide ({:.0%}), flats {}, {} deep'.format(
@@ -1643,10 +1743,19 @@ class OrientController(object):
             self._load_rule()
             self._load_stacks()
             self._dv_visibility()
+            self._follow_offsets(machine_changed=True)
+        elif inp.id.endswith('_offset'):
+            now = self._op1_offset() if inp.id == 'op1_offset' else self._op_offset(inp.id[:-len('_offset')])
+            if now != self._filled.get(inp.id):        # picked by the user, not filled in by QuickStack
+                self._manual.add(inp.id)
+            if inp.id == 'op1_offset':
+                self._follow_offsets()
         elif inp.id in ('stack', 'op1grip'):
             self._dv_visibility()
         elif inp.id == 'op_count' or inp.id.endswith('_pose') or (inp.id.startswith('stack_') and inp.id != 'stack'):
             self._tpl_visibility()
+            if inp.id.startswith('stack_'):
+                self._follow_offsets(picked=inp.id[len('stack_'):])   # it may be on another machine
         elif (inp.id.endswith('_face') and inp.id != 'face') or (inp.id.endswith('_xedge') and inp.id != 'xedge'):
             key, kind = (inp.id[:-len('_face')], 'face') if inp.id.endswith('_face') else \
                 (inp.id[:-len('_xedge')], 'edge')
@@ -1751,7 +1860,7 @@ class OrientController(object):
         keep_solid = False
         if setups and stock_occ is not None and shape == 'solid':
             names = {sk.name for sk in stock_occ.component.sketches}
-            was_solid = not names & {'Stock outline', 'Stock section (dovetail)', 'Stock bar'}
+            was_solid = not names & {'Stock outline', 'Stock section (dovetail)', FIXTURE_SKETCH, 'Stock bar'}
             same_o = self.saved_o is not None and all(
                 abs(a - b) < 1e-6 for r1, r2 in zip(self.saved_o.rows, o.rows) for a, b in zip(r1, r2))
             if not (was_solid and same_o):
@@ -1833,12 +1942,14 @@ class OrientController(object):
                'stock_spec': self._stock_spec(),
                'op1_grip': 'edge' if self._grip().get('edge_of') == 'dovetail' else 'dovetail',
                'dv_pct': self.inputs.itemById('dvpct').value,
+               'op1_offset': self._op1_offset(),
                'op_count': self._op_count()}
         # Every op's fields, also past the count: lowering Setups and raising it again brings them back.
         for k in qo.all_later_keys():
             job.update({'stack_' + k: (self._extra_stack(k) or {}).get('id'), k + '_wcs': self._op_wcs(k),
                         k + '_offset': self._op_offset(k), k + '_pose': self._op_pose(k),
                         k + '_turn': qo.TURNS[self._op_turn(k)],
+                        k + '_grip': self._op_value(k, '_grip'), k + '_raise': self._op_value(k, '_raise'),
                         k + '_face_n': list(self._op_face_normal(k) or []) or None,
                         k + '_x_dir': list(self._op_x_dir(k) or []) or None})
         # Keep what other commands saved on the job (Soft Jaws' depth, tool and gap).
@@ -1923,7 +2034,7 @@ class OrientController(object):
         extra_note = self._place_extra_stacks(design, plan, dv) if moved and not stack_err else ''
         extra_note += _retired_note(getattr(self, 'retired', []))
         # Read the dialog now: finish() may run after it has closed.
-        op_count = self._op_count()
+        op_count, op1_off = self._op_count(), self._op1_offset()
         op_choices = [(n, k, self._op_wcs(k), self._op_offset(k),
                        qo.pose_signature(self._op_pose(k), self._op_turn(k), self._op_face_normal(k),
                                          self._op_x_dir(k)))
@@ -1959,14 +2070,22 @@ class OrientController(object):
                         turned=k in getattr(self, 'turned', ())))
                 res = fusion_setup.build_setups(_app(), self.part, _top_occ(design, STOCK_NAME), fixtures,
                                                 dovetail=dv is not None,
+                                                prep_facing=getattr(dv, 'facing', 0.0),
+                                                prep_zero=qd.prep_zero(
+                                                    machine, self.lib.machines.get((placed.get('prep') or {}).get(
+                                                        'machine')), op1_off, qd.get(self.qs_cfg)['op1_wcs']),
                                                 machine_url=machine.get('fusion_machine', ''),
                                                 prep_fixtures=fusion_stack.workholding_occurrences(design, 'prep'),
                                                 prep_machine_url=mach_url(placed['prep']) if 'prep' in placed else None,
                                                 op1_kept=getattr(self, 'op1_kept', False),
                                                 prep_kept=getattr(self, 'prep_kept', False),
                                                 op1_wcs=op1_wcs(machine, qd.get(self.qs_cfg)['op1_wcs']),
+                                                op1_offset=op1_off,
+                                                op1_offset_changed=op1_off != op1_offset(last_rec.get('op1_offset')),
                                                 later=later, op_count=op_count)
-                if dv is not None and 'Prep' in res:
+                if getattr(dv, 'on_fixture', False) and 'prep' not in placed:
+                    res['Prep'] = res.get('Prep', []) + ['Pick a Prep stack to hold the raw block.']
+                if dv is not None and not getattr(dv, 'on_fixture', False) and 'Prep' in res:
                     try:
                         from . import fusion_prep
                         from .fusion_register import load_config
@@ -2005,7 +2124,7 @@ class OrientController(object):
                               'try Setup > New Setup. If Fusion makes one, delete it and run Orient Part '
                               'again (click OK) to add the setups.'.format(ex))
             _ui().messageBox('Stock {} × {} × {} on {}.{}{}{}'.format(
-                self._fmt(sx), self._fmt(sy), self._fmt(sz), machine['name'],
+                self._fmt(sx), self._fmt(sy), self._fmt(sz + getattr(dv, 'facing', 0.0)), machine['name'],
                 getattr(self, '_stock_how', '') + stack_note + extra_note, setup_note,
                 where), 'QuickStack')
 
@@ -2441,8 +2560,10 @@ def _can_resize(design, plan, dv):
     sketches = {sk.name: sk for sk in occ.component.sketches}
     shape = getattr(plan, 'shape', 'box')
     if shape == 'box':
+        if getattr(dv, 'on_fixture', False):
+            return FIXTURE_SKETCH in sketches and dv.same_dovetail(_saved_signature(occ.component))
         sk = sketches.get('Stock section (dovetail)' if dv is not None else 'Stock outline')
-        if sk is None or ('Stock section (dovetail)' in sketches) != (dv is not None):
+        if sk is None or FIXTURE_SKETCH in sketches or ('Stock section (dovetail)' in sketches) != (dv is not None):
             return False
         if dv is not None:
             return sk.sketchCurves.sketchLines.count == len(dv.profile(plan.size[2]))
@@ -2464,9 +2585,14 @@ def _resize_stock(design, plan, dv):
     sketches = {sk.name: sk for sk in comp.sketches}
     shape = getattr(plan, 'shape', 'box')
     sx, sy, sz = plan.size
-    if shape == 'box':
+    fixture = getattr(dv, 'on_fixture', False)
+    if fixture:
+        sk = sketches.get(FIXTURE_SKETCH)
+        if shape != 'box' or sk is None or not dv.same_dovetail(_saved_signature(comp)):
+            return False
+    elif shape == 'box':
         sk = sketches.get('Stock section (dovetail)' if dv is not None else 'Stock outline')
-        if sk is None or ('Stock section (dovetail)' in sketches) != (dv is not None):
+        if sk is None or FIXTURE_SKETCH in sketches or ('Stock section (dovetail)' in sketches) != (dv is not None):
             return False
     elif shape == 'cyl':
         sk = sketches.get('Stock bar')
@@ -2482,7 +2608,12 @@ def _resize_stock(design, plan, dv):
         _set_param(design, 'StockX', sx, 'QuickStack stock length (machine X)')
         _set_param(design, 'StockY', sy, 'QuickStack stock width (across the jaws)')
         _set_param(design, 'StockZ', sz, 'QuickStack stock height')
-        if shape == 'box' and dv is not None:
+        if fixture:
+            if bool(_saved_signature(comp)[-1]) != dv.stepped:
+                trail.step('stock: {} the step beside the fixture'.format('adding' if dv.stepped else 'removing'))
+                _restep_fixture_section(sk, dv)
+            _resize_fixture_section(sk, dv, sz)
+        elif shape == 'box' and dv is not None:
             _set_param(design, 'DovetailWidth', dv.width, 'QuickStack dovetail width at the shoulders')
             _set_param(design, 'DovetailDepth', dv.depth, 'QuickStack dovetail depth')
             lines = sk.sketchCurves.sketchLines
@@ -2515,6 +2646,9 @@ def _resize_stock(design, plan, dv):
         return False
     if any(abs(g - w) > 1e-3 for g, w in zip(got, (sx, sy, sz))):
         return False
+    if fixture:
+        comp.attributes.add(ATTR, SIGNATURE, json.dumps(dv.signature()))
+        _pick_lines(comp, dv, sx)                               # also adds them to a job that has none
     occ.isGrounded = True
     return True
 
@@ -2588,6 +2722,10 @@ def _build_box_stock(design, size, dv=None):
     comp = occ.component
     comp.name = STOCK_NAME
 
+    if getattr(dv, 'on_fixture', False):
+        _finish_stock(comp, occ, _build_fixture_stock(comp, dv, sz, sx))
+        return occ
+
     if dv is not None:
         _set_param(design, 'DovetailWidth', dv.width, 'QuickStack dovetail width at the shoulders')
         _set_param(design, 'DovetailDepth', dv.depth, 'QuickStack dovetail depth')
@@ -2646,6 +2784,196 @@ def _extrude_profile(comp, pts):
         sk.profiles.item(0), adsk.fusion.FeatureOperations.NewBodyFeatureOperation)
     ext_in.setSymmetricExtent(adsk.core.ValueInput.createByString('StockX'), True)
     return comp.features.extrudeFeatures.add(ext_in).bodies.item(0)
+
+
+FIXTURE_SKETCH = 'Stock section (dovetail fixture)'
+CORNER_SKETCH = 'Dovetail corner lines'
+SLOT_PATH_SKETCH = 'Pin slot cutter path'
+SIGNATURE = 'fixture_dovetail'
+
+
+def _saved_signature(comp):
+    """FixtureDovetail.signature() of the stock as it was built, or None."""
+    try:
+        return json.loads(comp.attributes.itemByName(ATTR, SIGNATURE).value)
+    except Exception:
+        return None
+
+
+def _draw(sk, segments, to3d):
+    """Draw a closed ring of dovetail.py segments (line, or arc through a middle point) as one chain."""
+    pt = lambda p: sk.modelToSketchSpace(adsk.core.Point3D.create(*to3d(p)))
+    near = lambda c, p: min((c.startSketchPoint, c.endSketchPoint), key=lambda s: s.geometry.distanceTo(p))
+    first = last = None                              # sketch points where the ring starts, and has got to
+    for k, (p, q, mid) in enumerate(segments):
+        end = pt(q)
+        if mid is None:
+            c = sk.sketchCurves.sketchLines.addByTwoPoints(last or pt(p), first if k == len(segments) - 1 else end)
+        else:
+            c = sk.sketchCurves.sketchArcs.addByThreePoints(last or pt(p), pt(mid), end)
+            if last is not None and near(c, last.geometry) != last:
+                last.merge(near(c, last.geometry))
+        if first is None:
+            first = near(c, pt(p))
+        last = near(c, end)
+        if mid is not None and k == len(segments) - 1 and last != first:
+            first.merge(last)
+
+
+def _build_fixture_stock(comp, dv, height, stock_x):
+    """The stock as Prep leaves it for a dovetail fixture: cross-section along X, then the pin slot."""
+    ops = adsk.fusion.FeatureOperations
+    extrudes = comp.features.extrudeFeatures
+    sk = comp.sketches.add(comp.yZConstructionPlane)
+    sk.name = FIXTURE_SKETCH
+    _draw(sk, dv.section(height), lambda p: (0, p[0], p[1]))
+    if sk.profiles.count != 1:
+        raise RuntimeError('The dovetail outline did not close ({} profiles).'.format(sk.profiles.count))
+    inp = extrudes.createInput(sk.profiles.item(0), ops.NewBodyFeatureOperation)
+    inp.setSymmetricExtent(adsk.core.ValueInput.createByString('StockX'), True)
+    body = extrudes.add(inp).bodies.item(0)
+    sk.isVisible = False
+    slot = dv.slot()
+    if slot:
+        s2 = comp.sketches.add(comp.xYConstructionPlane)
+        s2.name = 'Dovetail pin slot'
+        _draw(s2, slot, lambda p: (p[0], p[1], 0))
+        if s2.profiles.count != 1:
+            raise RuntimeError('The pin slot outline did not close ({} profiles).'.format(s2.profiles.count))
+        cut = extrudes.createInput(s2.profiles.item(0), ops.CutFeatureOperation)
+        cut.setDistanceExtent(False, adsk.core.ValueInput.createByReal(dv.depth))
+        cut.participantBodies = [body]
+        extrudes.add(cut)
+        s2.isVisible = False
+        body = comp.bRepBodies.item(0)
+        edges = adsk.core.ObjectCollection.create()
+        for x, y in dv.slot_corners():
+            for e in body.edges:
+                line = adsk.core.Line3D.cast(e.geometry)
+                if line is None:
+                    continue
+                a, b = line.startPoint, line.endPoint
+                if max(abs(a.x - x), abs(b.x - x), abs(a.y - y), abs(b.y - y)) < 1e-4:
+                    edges.add(e)
+                    break
+        fi = comp.features.filletFeatures.createInput()
+        fi.addConstantRadiusEdgeSet(edges, adsk.core.ValueInput.createByReal(dt.SLOT_R), False)
+        comp.features.filletFeatures.add(fi)
+        body = comp.bRepBodies.item(0)
+    comp.attributes.add(ATTR, SIGNATURE, json.dumps(dv.signature()))
+    _pick_lines(comp, dv, stock_x)
+    return body
+
+
+def _pick_lines(comp, dv, stock_x):
+    """The sketches to pick for Prep's toolpaths. Only an aid: a failure here must not make the caller
+    replace the stock body."""
+    for draw in (_draw_corner_lines, _draw_slot_path):
+        try:
+            draw(comp, dv, stock_x)
+        except Exception:
+            trail.step('stock: {} failed: {}'.format(draw.__name__, traceback.format_exc()))
+
+
+def _draw_slot_path(comp, dv, stock_x):
+    """The end mill's path through the pin slot: outline and centre line, at the slot's floor. It doesn't
+    depend on the stock's size, so a resize leaves it alone."""
+    path = dv.slot_path()
+    if path is None or any(s.name == SLOT_PATH_SKETCH for s in comp.sketches):
+        return
+    outline, centre = path
+    sk = comp.sketches.add(comp.xYConstructionPlane)
+    sk.name = SLOT_PATH_SKETCH
+    at = lambda p: (p[0], p[1], dv.depth)
+    _draw(sk, outline, at)
+    pt = lambda p: sk.modelToSketchSpace(adsk.core.Point3D.create(*at(p)))
+    sk.sketchCurves.sketchLines.addByTwoPoints(pt(centre[0]), pt(centre[1]))
+    sk.isVisible = True
+
+
+def _draw_corner_lines(comp, dv, stock_x):
+    """A visible line along each corner of the dovetail, a little longer than the stock, to pick for
+    toolpaths. On a resize the same lines are stretched, so picks on them survive."""
+    ends = dv.corner_lines(stock_x)
+    sk = next((s for s in comp.sketches if s.name == CORNER_SKETCH), None)
+    if sk is not None:
+        reach = abs(ends[0][0][0])
+        for sp in sk.sketchPoints:
+            m = sk.sketchToModelSpace(sp.geometry)
+            if abs(m.x) < 1e-6:                      # the sketch's own origin point
+                continue
+            tgt = sk.modelToSketchSpace(adsk.core.Point3D.create(math.copysign(reach, m.x), m.y, m.z))
+            move = sp.geometry.vectorTo(tgt)
+            if move.length > 1e-7:
+                sp.move(move)
+        return
+    sk = comp.sketches.add(comp.xYConstructionPlane)
+    sk.name = CORNER_SKETCH
+    pt = lambda p: sk.modelToSketchSpace(adsk.core.Point3D.create(*p))
+    for a, b in ends:
+        sk.sketchCurves.sketchLines.addByTwoPoints(pt(a), pt(b))
+    sk.isVisible = True
+
+
+def _section_points(sk):
+    """{(y, z): sketch point} of the stock's cross-section, in the stock's own coordinates."""
+    where = {}
+    for sp in sk.sketchPoints:
+        m = sk.sketchToModelSpace(sp.geometry)
+        where[(round(m.y, 6), round(m.z, 6))] = sp
+    return where
+
+
+def _restep_fixture_section(sk, dv):
+    """Add or take away the step beside the fixture's land, in the outline as it is. The rest of the outline
+    is left alone, so the same stock body comes out. _resize_fixture_section then sets the size."""
+    lines = sk.sketchCurves.sketchLines
+    pt = lambda y, z: sk.modelToSketchSpace(adsk.core.Point3D.create(0, y, z))
+
+    def between(a, b):
+        for ln in lines:
+            if {ln.startSketchPoint.entityToken, ln.endSketchPoint.entityToken} == {a.entityToken, b.entityToken}:
+                return ln
+        raise RuntimeError('The stock outline is not as QuickStack drew it.')
+
+    where = _section_points(sk)
+    wide, high = max(y for y, _ in where), max(z for _, z in where)
+    low = lambda v: round(v, 6)
+    for s in (1, -1):
+        if dv.stepped:                      # was flat out to the side: end the land early and step up
+            corner, top = where[(low(s * wide), low(dv.depth))], where[(low(s * wide), low(high))]
+            between(corner, top).deleteMe()
+            tgt = pt(s * dv.land / 2.0, dv.depth)
+            corner.move(corner.geometry.vectorTo(tgt))
+            up = lines.addByTwoPoints(corner, pt(s * dv.land / 2.0, dv.step_top))
+            out = lines.addByTwoPoints(up.endSketchPoint, pt(s * dv.stock_w / 2.0, dv.step_top))
+            top.move(top.geometry.vectorTo(pt(s * dv.stock_w / 2.0, high)))
+            lines.addByTwoPoints(out.endSketchPoint, top)
+        else:                               # was stepped: run the land straight out to the side
+            land = where[(low(s * dv.land / 2.0), low(dv.depth))]
+            up = where[(low(s * dv.land / 2.0), low(dv.step_top))]
+            side = where[(low(s * wide), low(dv.step_top))]
+            between(land, up).deleteMe()
+            between(up, side).deleteMe()
+            for sp in (land, side):
+                sp.move(sp.geometry.vectorTo(pt(s * wide, dv.depth)))
+            land.merge(side)
+    if sk.profiles.count != 1:
+        raise RuntimeError('The dovetail outline did not close ({} profiles).'.format(sk.profiles.count))
+
+
+def _resize_fixture_section(sk, dv, height):
+    """Move the outline's four outer corners to the new stock size. The dovetail itself stays put, so picks
+    on it survive."""
+    where = _section_points(sk)
+    ys = [y for y, _ in where]
+    zs = [z for _, z in where]
+    for y0, sign in ((max(ys), 1), (min(ys), -1)):
+        for z0 in {max(zs), min(z for y, z in where if y == y0)}:
+            sp = where[(y0, z0)]
+            z = height if z0 == max(zs) else z0
+            tgt = sk.modelToSketchSpace(adsk.core.Point3D.create(0, sign * dv.stock_w / 2.0, z))
+            sp.move(adsk.core.Vector3D.create(tgt.x - sp.geometry.x, tgt.y - sp.geometry.y, 0))
 
 
 def _finish_stock(comp, occ, body):

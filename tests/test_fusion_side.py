@@ -29,6 +29,72 @@ def _module(name):
     return m
 
 
+def _at(p):
+    return (round(p[0], 6), round(p[1], 6)) if isinstance(p, tuple) else (round(p.x, 6), round(p.y, 6))
+
+
+class _P(object):
+    """A point or vector in the stock's cross-section (x is the stock's Y, y its Z)."""
+
+    def __init__(self, x, y):
+        self.x, self.y, self.z = x, y, 0.0
+
+    def vectorTo(self, p):
+        return _P(p.x - self.x, p.y - self.y)
+
+
+class _SketchPoint(object):
+    def __init__(self, sk, at):
+        self.sk, self.at, self.entityToken = sk, _P(at.x, at.y), str(id(self))
+
+    geometry = property(lambda self: self.at)
+
+    def move(self, v):
+        self.at = _P(self.at.x + v.x, self.at.y + v.y)
+
+    def merge(self, other):
+        for ln in self.sk.lines:
+            ln.a, ln.b = (self if p is other else p for p in (ln.a, ln.b))
+
+
+class _Line(object):
+    def __init__(self, sk, a, b):
+        self.sk, self.a, self.b = sk, a, b
+
+    startSketchPoint = property(lambda self: self.a)
+    endSketchPoint = property(lambda self: self.b)
+
+    def deleteMe(self):
+        self.sk.lines.remove(self)
+
+
+class _Outline(object):
+    """Just enough of a sketch to redraw the dovetail stock's outline in."""
+
+    def __init__(self, ring):
+        self.lines, pts = [], {}
+        for a, b, _ in ring:
+            a, b = (pts.setdefault(_at(p), _SketchPoint(self, _P(*p))) for p in (a, b))
+            self.lines.append(_Line(self, a, b))
+        self.sketchCurves = types.SimpleNamespace(sketchLines=self)
+        self.profiles = types.SimpleNamespace(count=1)
+
+    sketchPoints = property(lambda self: list({id(p): p for ln in self.lines for p in (ln.a, ln.b)}.values()))
+    modelToSketchSpace = staticmethod(lambda p: p)
+
+    def __iter__(self):
+        return iter(list(self.lines))
+
+    @staticmethod
+    def sketchToModelSpace(p):
+        return types.SimpleNamespace(x=0.0, y=p.x, z=p.y)
+
+    def addByTwoPoints(self, a, b):
+        a, b = (p if isinstance(p, _SketchPoint) else _SketchPoint(self, p) for p in (a, b))
+        self.lines.append(_Line(self, a, b))
+        return self.lines[-1]
+
+
 class FusionSide(unittest.TestCase):
     def setUp(self):
         self.home = tempfile.mkdtemp()
@@ -66,7 +132,36 @@ class FusionSide(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
 
+    # ------------------------------------------------------------ dovetail stock, reshaped in place
+
+    def test_dovetail_stock_goes_narrower_than_the_fixture_and_back(self):
+        from qs import dovetail as dt
+        sizes = {'width_cm': 1.6, 'height_cm': 0.25, 'land_cm': 3.4, 'pin_x_cm': 0.5, 'facing_cm': 0.05}
+        make = lambda y: dt.FixtureDovetail(7.62, y, sizes)
+        self.J.adsk.core.Point3D.create.side_effect = lambda x, y, z: _P(y, z)
+        self.J.adsk.core.Vector3D.create.side_effect = lambda x, y, z: _P(x, y)
+        sk = _Outline(make(3.81).section(5.03))
+        sides = [ln for ln in sk.lines if ln.a.at.x == ln.b.at.x and abs(ln.a.at.x) > 1.9]
+        self.assertEqual(len(sides), 2)
+        for width, height in ((3.175, 6.3), (3.81, 5.03), (3.175, 6.3)):
+            dv = make(width)
+            self.J._restep_fixture_section(sk, dv)
+            self.J._resize_fixture_section(sk, dv, height)
+            want = {frozenset((_at(a), _at(b))) for a, b, _ in dv.section(height)}
+            self.assertEqual({frozenset((_at(ln.a.at), _at(ln.b.at))) for ln in sk.lines}, want)
+            for p in sk.sketchPoints:                      # still one closed ring
+                self.assertEqual(sum(p in (ln.a, ln.b) for ln in sk.lines), 2)
+            if width < 3.4 and sides:
+                self.assertTrue(all(ln in sk.lines for ln in sides))     # the block's sides are kept
+                sides = None
+
     # ------------------------------------------------------------ where jobs are saved
+
+    def test_new_job_name_gets_the_ending_from_settings(self):
+        with mock.patch.object(self.R, 'load_config', return_value={'job_ending': 'Machining'}):
+            self.assertEqual(self.J._new_job_name('Bracket'), 'Bracket Machining')
+        with mock.patch.object(self.R, 'load_config', return_value={}):
+            self.assertEqual(self.J._new_job_name('Bracket'), 'Bracket')
 
     def design(self, attrs=(), data_file=None):
         store = dict(attrs)
@@ -91,6 +186,49 @@ class FusionSide(unittest.TestCase):
                 raise PermissionError('in use')
             return real(p, mode, *a, **k)
         return mock.patch('builtins.open', locked)
+
+    # Fusion's own Save on a job that stays on this computer (qs.fusion_saveguard)
+
+    def fusion_save(self, d):
+        import importlib
+        import qs
+        sys.modules.pop('qs.fusion_saveguard', None)
+        if hasattr(qs, 'fusion_saveguard'):
+            delattr(qs, 'fusion_saveguard')
+        self.G = G = importlib.import_module('qs.fusion_saveguard')
+        args = types.SimpleNamespace(document=MagicMock(), isOperationCancelled=False, cancelReason='')
+        with mock.patch.object(G, '_design', return_value=d):
+            G._Saving().notify(args)
+            said = G.export_waiting()
+        return args.isOperationCancelled, said
+
+    def test_fusion_save_leaves_other_designs_alone(self):
+        self.R.save_config({'local_jobs': True, 'local_folder': self.home})
+        self.assertEqual(self.fusion_save(self.design()), (False, []))
+        self.assertEqual(self.fusion_save(None), (False, []))            # a drawing, say
+
+    def test_fusion_save_on_a_local_job_exports_instead(self):
+        self.R.save_config({'local_jobs': True, 'local_folder': self.home})
+        d = self.design({'local_only': '1', 'source_name': 'Bracket'})
+        d.exportManager.createFusionArchiveExportOptions.side_effect = lambda p: p
+        d.exportManager.execute.side_effect = lambda p: bool(open(p, 'w').close() or True)
+        stopped, said = self.fusion_save(d)
+        self.assertTrue(stopped)
+        self.assertIn('Exported to', said[0])
+        self.assertTrue(os.path.exists(os.path.join(self.home, 'Bracket.f3d')))
+        self.assertFalse(d.parentDocument.saveAs.called or d.parentDocument.save.called)
+
+    def test_fusion_save_on_a_local_job_is_stopped_with_the_setting_off(self):
+        self.R.save_config({})
+        stopped, said = self.fusion_save(self.design({'local_only': '1'}))
+        self.assertTrue(stopped)
+        self.assertIn('NOT SAVED', said[0])
+
+    def test_fusion_save_is_stopped_when_quickstack_cannot_tell(self):
+        with mock.patch.object(self.J, 'where_to_save', side_effect=RuntimeError('x')):
+            stopped, said = self.fusion_save(self.design({'local_only': '1'}))
+        self.assertTrue(stopped)
+        self.assertIn('not exported', said[0])
 
     def test_cloud_job_still_saves(self):
         self.R.save_config({'jobs_folder_name': 'Jobs'})
@@ -134,7 +272,7 @@ class FusionSide(unittest.TestCase):
 
     # ------------------------------------------------------------ OP 2+ and Prep stacks
 
-    def orient(self, edit=None, sigs='same', soft=False, limits=None):
+    def orient(self, edit=None, sigs='same', soft=False, limits=None, sizes=None):
         """Orient again with the OP 2 stack `edit`ed since; returns (what was done, notes, record)."""
         from qs import names as nm, xform as X, ops
         from qs.library import stack_signature
@@ -150,6 +288,7 @@ class FusionSide(unittest.TestCase):
         c.lib.clamp_range.return_value = limits
         c._extra_stack = lambda k: st if k == 'op2' else None
         c._later = lambda: [(2, 'op2')]
+        c._op_value = lambda k, suffix: (sizes or {}).get(suffix, 0.0)     # Jaws close on, Raise part
         c._op_pose, c._op_turn, c._op_x_dir = (lambda k: 'top'), (lambda k: 0), (lambda k: None)
         c._last_extents, c._last_o, c.retired = ((0, 0, 0), (10, 5, 2)), None, []
         plan = types.SimpleNamespace(part_offset=(-5, -2.5, .5), size=(11, 6, 3))
@@ -166,7 +305,17 @@ class FusionSide(unittest.TestCase):
                 fake('place_stack', None), fake('shift_stack', True), fake('retire_stack', True), \
                 mock.patch.object(self.U, 'has_setups', return_value=True), mock.patch.object(J, '_save'):
             notes = c._place_extra_stacks(d, plan, None)
+        self.frame = (held, json.loads(d.store['held_frames'])['op2'], json.loads(d.store['extra_widths'])['op2'])
         return done, notes, json.loads(d.store['extra_sigs']).get('op2') == stack_signature(st, item['v'])
+
+    def test_raise_and_jaw_width(self):
+        from qs import xform as X
+        self.orient(sizes={'_grip': 2.48, '_raise': 0.32})
+        was, now, width = self.frame
+        self.assertEqual(width, 2.48)
+        up = X.axis(was, 2)
+        for a, b, u in zip(X.origin(was), X.origin(now), up):     # the stack drops, the part stays put
+            self.assertAlmostEqual(b, a - 0.32 * u)
 
     def test_unchanged_stack_is_left_alone(self):
         done, notes, _ = self.orient()
@@ -217,6 +366,66 @@ class FusionSide(unittest.TestCase):
             self.U._place_wcs(MagicMock(), L.WCS_PALLET, [1], False, [], None)
         self.assertIs(at.call_args[0][1], jo)
         self.assertFalse(box.called)
+
+    def test_plate_top_center_uses_the_plates_fm_wcs(self):
+        from qs import library as L
+        base, top = object(), object()
+        for flip in (False, True):
+            with mock.patch.object(self.U, 'stack_base_origin', return_value=base), \
+                    mock.patch.object(self.U, 'stack_plate_top', return_value=top), \
+                    mock.patch.object(self.U, '_attach_at', return_value=True) as attach, \
+                    mock.patch.object(self.U, '_wcs_at', return_value=True) as at, \
+                    mock.patch.object(self.U, '_origin_box') as box:
+                self.U._place_wcs(MagicMock(), L.WCS_PLATE_TOP, [1], flip, [], None)
+            self.assertIs(at.call_args[0][1], top)
+            self.assertIs(attach.call_args[0][1], base)      # simulation: still where the plate sits
+            self.assertFalse(box.called)
+
+    def test_plate_top_center_without_a_plate_says_so(self):
+        from qs import library as L
+        for flip, want in ((False, ('stock', 'top')), (True, ('model', 'top'))):
+            notes = []
+            with mock.patch.object(self.U, '_origin_box') as box, mock.patch.object(self.U, '_wcs'):
+                self.U._place_wcs(MagicMock(), L.WCS_PLATE_TOP, None, flip, notes, None)
+            self.assertEqual(box.call_args[0][1:3], want)
+            self.assertIn('Plate Top Center could not be used', notes[0])
+
+    def test_settings_reset_keeps_offset_and_softjaw_zero(self):
+        ms = [{'name': 'VF2', 'wcs': {'op1': 'plate_top', 'op1_offset': 2, 'softjaw': 'op1'}}]
+        self.settings(ms, True)
+        self.assertEqual(ms[0]['wcs'], {'op1': None, 'op1_offset': 2, 'softjaw': 'op1'})
+
+    def orient_offsets(self, rec, built, op2_machine):
+        """Offsets Orient Part ends on after OP 2's stack is picked: OP 1 on the rotary (G55)."""
+        import importlib
+        from qs import library as L
+        J = importlib.import_module('qs.fusion_job')
+
+        class Drop(object):
+            def __init__(self, choices, n):
+                self.listItems = [types.SimpleNamespace(name=lab, isSelected=k == n) for k, lab in choices]
+        drops = {'op1_offset': Drop(L.WORK_OFFSETS, 2)}
+        drops.update({'op{}_offset'.format(n): Drop(L.OP2_OFFSETS, n + 1) for n in range(2, 7)})
+        c = object.__new__(J.OrientController)
+        c.inputs = types.SimpleNamespace(itemById=drops.get)
+        c.lib = types.SimpleNamespace(machines={'trt': {'id': 'trt', 'wcs': {'op1_offset': 2}},
+                                                'table': {'id': 'table', 'wcs': {'op1_offset': 4}}})
+        c.last_rec, c.built, c.qs_cfg, c._manual, c._filled = rec, built, {}, set(), {}
+        c._op1_offset = lambda: 2
+        c._machine = lambda: c.lib.machines['trt']
+        c._extra_stack = lambda k: {'machine': op2_machine} if k == 'op2' else None
+        c._follow_offsets(picked='op2')
+        return c._filled.get('op2_offset'), drops['op2_offset'].listItems
+
+    def test_op2_on_the_table_after_op1_on_the_rotary(self):
+        got, items = self.orient_offsets({}, False, 'table')
+        self.assertEqual(got, 5)                                      # G58
+        self.assertTrue(next(x for x in items if 'G58' in x.name).isSelected)
+        self.assertEqual(self.orient_offsets({}, False, 'trt')[0], 3)
+        # OP 2 added to a job built with one setup; a job that already has OP 2 keeps its offset.
+        rec = {'op1_offset': 2, 'op2_offset': 3, 'op_count': 1}
+        self.assertEqual(self.orient_offsets(rec, True, 'table')[0], 5)
+        self.assertIsNone(self.orient_offsets(dict(rec, op_count=2), True, 'table')[0])
 
     def settings(self, machines, reset):
         import importlib

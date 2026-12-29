@@ -5,7 +5,8 @@ A plain JSON file (no Fusion dependency) that can live on a shared drive.
   workholding  {urn: {urn, name, kind, joint_origins, jaw_interface?, jaw_counts?,
                       cut_opening_cm?, notes, updated}}
   machines     {id: {id, name, plates: [urn, ...], stock: StockRule dict,
-                     fusion_machine: str, notes, wcs?: {'op1': 'stock_top'|'pallet'|'stock_bottom'}}}
+                     fusion_machine: str, notes, wcs?: {'op1': 'stock_top'|'plate_top'|'pallet'|'stock_bottom',
+                     'op1_offset'?: 1-6 (G54-G59, 1 when missing), 'softjaw'?: 'op1'}}}
   stacks       {id: {id, name, machine, adapter: {urn, position, rotation} | None,
                      plate: {urn, position, pattern, rotation} | None,
                      fixture: urn, mount: joint origin name (fixtures only),
@@ -23,6 +24,7 @@ import re
 import tempfile
 import time
 
+from . import dovetail as dt
 from . import names as nm
 from .orient import StockRule
 
@@ -99,24 +101,42 @@ def stack_signature(stack, holder=None):
 WCS_MODEL_TOP = 'model_top'        # the part's box, top center
 WCS_STOCK_TOP = 'stock_top'        # stock box, top center
 WCS_PALLET = 'pallet'              # where the stack sits on the machine: the plate's FM_PlateMount
+WCS_PLATE_TOP = 'plate_top'        # top center of the zero-point plate: its FM_WCS
 WCS_STOCK_BOTTOM = 'stock_bottom'  # stock box, bottom center
 WCS_MODEL_BOTTOM = 'model_bottom'  # OP 2, 0.41 to 0.44.0: the part's side down on the jaws, center
 WCS_LABELS = {WCS_MODEL_TOP: 'Model Top Center',
               WCS_STOCK_TOP: 'Stock Top Center',
+              WCS_PLATE_TOP: 'Plate Top Center',
               WCS_PALLET: 'Table Top Center',
               WCS_STOCK_BOTTOM: 'Stock Bottom Center',
               WCS_MODEL_BOTTOM: 'Model Bottom Center'}
 OP1_WCS_DEFAULT = WCS_MODEL_TOP
-OP1_WCS = (WCS_MODEL_TOP, WCS_STOCK_TOP, WCS_PALLET, WCS_STOCK_BOTTOM)
-OP2_WCS = (WCS_PALLET, WCS_MODEL_TOP)      # Model Bottom Center: only where it's already chosen
+OP1_WCS = (WCS_MODEL_TOP, WCS_STOCK_TOP, WCS_PLATE_TOP, WCS_PALLET, WCS_STOCK_BOTTOM)
+OP2_WCS = (WCS_PALLET, WCS_PLATE_TOP, WCS_MODEL_TOP)      # Model Bottom Center: only where it's already chosen
+PLATE_WCS_CHOICES = (WCS_PLATE_TOP, WCS_PALLET)    # zeros on the plate: they don't move with the part
 OP2_WCS_DEFAULT = WCS_PALLET
 WCS_SETUPS = ('op1',)
 
 # Work offsets (Fusion's setup 'WCS Offset', job_workOffset): 1 = G54 ... 6 = G59.
 WORK_OFFSETS = tuple((n, 'G{}'.format(53 + n)) for n in range(1, 7))
-OP1_OFFSET = 1                     # OP 1 is always G54
-OP2_OFFSETS = WORK_OFFSETS[1:]     # OP 2: G55-G59 (G54 is OP 1's)
+OP1_OFFSET = 1                     # OP 1 is G54 unless its machine (or the job) says otherwise
+OP2_OFFSETS = WORK_OFFSETS[1:]     # OP 2: G55-G59
 OP2_OFFSET_DEFAULT = 2             # OP 2 defaults to G55, picked per job in Orient
+
+
+# Where the OP2 Softjaws setup (cutting the soft jaws) puts its WCS: a machine setting.
+SOFTJAW_ZERO_JAWS, SOFTJAW_ZERO_OP1 = 'jaws', 'op1'
+SOFTJAW_ZEROS = ((SOFTJAW_ZERO_JAWS, 'Top center of the jaws'),
+                 (SOFTJAW_ZERO_OP1, 'Same zero and offset as OP 1'))
+
+
+def op1_offset(value):
+    """An OP 1 work offset number (1-6, G54-G59), G54 (1) when unset or out of range."""
+    try:
+        n = int(value)
+    except (TypeError, ValueError):
+        return OP1_OFFSET
+    return n if any(n == k for k, _ in WORK_OFFSETS) else OP1_OFFSET
 
 
 def op2_offset(value):
@@ -133,11 +153,17 @@ def offset_label(n):
 
 
 def clean_wcs(wcs):
-    """A machine's own {'op1': choice}, None when it uses the Settings default (unknown choices and
+    """A machine's own {'op1': choice, 'op1_offset'?, 'softjaw'?} (the last two only when they aren't
+    the usual G54 / top of the jaws). op1 is None when it uses the Settings default (unknown choices and
     machines saved before 0.40 or with 0.40's 'part' included); the old per-machine 'op2' is
     dropped, OP 2 is chosen per job now."""
     wcs = wcs if isinstance(wcs, dict) else {}
-    return {'op1': wcs.get('op1') if wcs.get('op1') in OP1_WCS else None}
+    out = {'op1': wcs.get('op1') if wcs.get('op1') in OP1_WCS else None}
+    if op1_offset(wcs.get('op1_offset')) != OP1_OFFSET:
+        out['op1_offset'] = op1_offset(wcs.get('op1_offset'))
+    if wcs.get('softjaw') == SOFTJAW_ZERO_OP1:
+        out['softjaw'] = SOFTJAW_ZERO_OP1
+    return out
 
 
 def machine_wcs(machine):
@@ -148,6 +174,34 @@ def machine_wcs(machine):
 def op1_wcs(machine, default=None):
     """Where new OP 1 setups on this machine put their WCS: its own choice, else the Settings default."""
     return machine_wcs(machine) or (default if default in OP1_WCS else OP1_WCS_DEFAULT)
+
+
+def machine_op1_offset(machine):
+    """The work offset new OP 1 setups on this machine start with (1 = G54)."""
+    return op1_offset(clean_wcs((machine or {}).get('wcs')).get('op1_offset'))
+
+
+def machine_softjaw_zero(machine):
+    return clean_wcs((machine or {}).get('wcs')).get('softjaw', SOFTJAW_ZERO_JAWS)
+
+
+def softjaw_zero(job, machine, op1_now=None, default=None):
+    """(WCS choice, work offset) for the OP2 Softjaws setup when its machine says to use OP 1's zero,
+    else None (top center of the jaws, offset left alone). machine: the one the OP 2 stack is on.
+
+    Only a zero on the plate can be shared: one on OP 1's stock is somewhere else once the soft jaw
+    vise is on, so that gives None too. When OP 1 is on this same machine its own offset is used:
+    op1_now (what its setup has now, maybe set by hand), else the job's saved one. default: OP 1 WCS
+    in Settings, for a machine without its own."""
+    choice = op1_wcs(machine, default)
+    if machine_softjaw_zero(machine) != SOFTJAW_ZERO_OP1 or choice not in PLATE_WCS_CHOICES:
+        return None
+    job = job or {}
+    if job.get('machine') == (machine or {}).get('id'):
+        for v in (op1_now, job.get('op1_offset')):
+            if v and op1_offset(v) == int(v):
+                return choice, int(v)
+    return choice, machine_op1_offset(machine)
 
 
 def op2_wcs(choice):
@@ -267,11 +321,16 @@ class Library(object):
 
     def register(self, urn, name, kind, joint_origins, jaw_interface='', jaw_counts=None,
                  cut_opening_cm=None, notes='', grip=None, ranges_cm=None, centering=True,
-                 carriage=None):
+                 carriage=None, dovetail=None, low_inset_cm=0.0):
         """Add or update a workholding file. Raises LibraryError if its joint origins don't fit."""
         if not urn:
             raise LibraryError('Save the design before registering it (it has no URN yet).')
         errs = nm.validate(kind, joint_origins)
+        if kind == nm.FIXTURE and dovetail:
+            try:
+                dovetail = dt.clean(dovetail)
+            except ValueError as ex:
+                errs.append(str(ex))
         if kind in (nm.VISE, nm.CHUCK, nm.HARD_JAW, nm.SOFT_JAW) and not jaw_interface.strip():
             errs.append('Enter a jaw type (e.g. "6in Kurt") so jaws can be matched to it.')
         if kind == nm.CHUCK and not jaw_counts:
@@ -310,6 +369,8 @@ class Library(object):
                             and grip.get('type') == nm.GRIP_DOVETAIL else None),
                            ('ranges_cm', {k: list(v) for k, v in ranges_cm.items()}
                             if kind in nm.JAWED and ranges_cm else None),
+                           ('dovetail', dovetail if kind == nm.FIXTURE and dovetail else None),
+                           ('low_inset_cm', low_inset_cm if kind == nm.HARD_JAW and low_inset_cm else None),
                            ('centering', False if kind == nm.VISE and not centering else None),
                            ('carriage', carriage if kind == nm.VISE and carriage else None)):
             if value is None:
@@ -620,7 +681,11 @@ class Library(object):
         ranges = (holder or {}).get('ranges_cm', {})
         turned = bool(jaws.get('reversed')) or jaws.get('position') == 'R'
         r = ranges.get(nm.range_key(jaws.get('position'), turned, ranges))
-        return tuple(r) if r else None
+        if not r:
+            return None
+        # Held below the step, the jaw faces are closer together than the step edges the range is for.
+        low = 2.0 * nm.low_inset(jaws, self.item(jaws.get('urn')))
+        return (max(0.0, r[0] - low), r[1] - low)
 
     def broken_stacks(self):
         """{stack name: [problems]} for stacks that no longer validate (e.g. a file re-registered)."""

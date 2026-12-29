@@ -7,7 +7,7 @@ import traceback
 import adsk.core
 
 from .fusion_register import load_config, save_config, library_path
-from .library import DEFAULT_PATH, LibraryError, OP1_WCS, machine_wcs, op2_wcs_choices, WCS_LABELS, OP2_OFFSETS
+from .library import DEFAULT_PATH, LibraryError, OP1_WCS, clean_wcs, machine_wcs, op2_wcs_choices, WCS_LABELS, OP2_OFFSETS
 from . import config_file
 from . import defaults as qd
 
@@ -55,6 +55,10 @@ class _Controller(object):
                                                    'as .f3d to this folder after every step.', 2, True)
         g.addTextBoxCommandInput('jobs', 'Cloud folder', _folder_label(self.cfg), 2, True)
         g.addBoolValueInput('use_active', 'Use the folder open in the Data Panel', False, '', False)
+        g.addStringValueInput('job_ending', 'Add to job names', self.cfg.get('job_ending') or '').tooltip = (
+            'Goes on the end of a new job\'s file name, after the part\'s name. With Machining, a job for '
+            'Bracket is saved as Bracket Machining.\nLeave it blank to use just the part\'s name. A name you '
+            'type in New From Job is used as typed. Jobs already saved keep their names.')
         # 2. Where the library lives
         grp = i.addGroupCommandInput('g_libwhere', 'Where the library is kept')
         grp.isExpanded = False
@@ -121,6 +125,7 @@ class _Controller(object):
         drop('op1_wcs', 'OP 1 WCS', [(k, WCS_LABELS[k]) for k in OP1_WCS], d['op1_wcs'],
              'Where new OP 1 setups put X0 Y0 Z0, on every machine that doesn\'t have its own choice in '
              'Machine.\nModel Top Center: the part\'s box, top center.\nStock Top / Bottom Center: the stock.\n'
+             'Plate Top Center: the top center of the zero-point plate (its FM_WCS).\n'
              'Table Top Center: where the stack\'s bottom plate sits on the machine (FM_PlateMount).\n'
              'Setups that already exist are not changed.')
         self._own_wcs(g)
@@ -129,7 +134,7 @@ class _Controller(object):
              'plate sits on the machine.\nModel Top Center: the center of the part\'s side that faces the '
              'spindle in OP 2.')
         drop('op2_offset', 'OP 2 offset', list(OP2_OFFSETS), d['op2_offset'],
-             'Orient Part: work offset for OP 2. OP 1 is always G54.')
+             'Orient Part: work offset for OP 2. It starts higher when OP 1 (set in Machine) is on this one or above.')
         drop('stock_mode', 'Stock mode', list(MODE_LABELS), d['stock_mode'],
              'Orient Part: how the stock is sized.')
 
@@ -158,7 +163,7 @@ class _Controller(object):
         names = []
         for m in self.lib.machine_list():
             if machine_wcs(m):
-                m['wcs'] = {'op1': None}
+                m['wcs'] = clean_wcs(dict(m['wcs'], op1=None))      # its offset and soft jaw zero stay
                 names.append(m['name'])
         try:
             self.lib.save()
@@ -240,6 +245,7 @@ class _Controller(object):
                 msgs.append('Using the library already in {}.'.format(self.new_lib_dir))
             self.cfg['library_path'] = target
         self._read_defaults()
+        self.cfg['job_ending'] = ' '.join(self.inputs.itemById('job_ending').value.split())
         self.cfg.pop(config_file.LOST, None)         # looked at and set again
         save_config(self.cfg)
         note = self._reset_own_wcs()

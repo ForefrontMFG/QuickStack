@@ -82,10 +82,33 @@ def grip_of(jaw_entry):
     g = (jaw_entry or {}).get('grip') or {}
     return g if g.get('type') == GRIP_DOVETAIL else {'type': GRIP_FLAT}
 
+
+GRIP_FIXTURE = 'fixture_dovetail'      # a fixture the stock bolts to by its own dovetail (dovetail.py)
+
+
+def fixture_grip(fixture_entry):
+    """The grip dict of a dovetail fixture, or None for anything else. depth_cm: how far the stock
+    reaches below the fixture's top."""
+    d = (fixture_entry or {}).get('dovetail')
+    if not d or fixture_entry.get('kind') != FIXTURE:
+        return None
+    return {'type': GRIP_FIXTURE, 'depth_cm': d['height_cm'], 'facing_cm': d.get('facing_cm', 0.0), 'sizes': d}
+
 # Where the part sits.
 SEAT_STEP, SEAT_STEP2, SEAT_STEP3, SEAT_BASE_TOP = 'step', 'step2', 'step3', 'base_top'
 SEAT_LABELS = {SEAT_STEP: 'Jaw step', SEAT_STEP2: 'Jaw step 2', SEAT_STEP3: 'Jaw step 3',
                SEAT_BASE_TOP: 'Top of jaw base'}
+
+
+def low_inset(jaws, jaw_entry):
+    """How far each jaw's face below the step sticks in past the step edge (FM_Grip), when this stack
+    holds the part down there (Top of jaw base). 0 otherwise."""
+    jaws = jaws or {}
+    turned = bool(jaws.get('reversed')) or jaws.get('position') == 'R'
+    if jaws.get('seat') != SEAT_BASE_TOP or turned:
+        return 0.0
+    return (jaw_entry or {}).get('low_inset_cm') or 0.0
+
 
 _RECEIVER_RE = re.compile(r'^FM_ZP_([A-Za-z0-9]+)_(\d+)$', re.IGNORECASE)
 _STUD_RE = re.compile(r'^FM_ZP_(\d+)$', re.IGNORECASE)
@@ -184,6 +207,22 @@ def stack_base(pieces):
         key = bottom_point(pieces['holder'])
         return ('holder', key) if key else None
     return None
+
+
+def plate_top(pieces):
+    """The top center of a placed stack's plate (its FM_WCS): (role, joint origin key) or None. The
+    zero-point plate's when the stack has one, else the adapter plate's. pieces: as stack_base."""
+    for role in ('plate', 'adapter'):
+        if role in pieces:
+            key = find(pieces[role], PLATE_WCS)
+            if key:
+                return role, key
+    return None
+
+
+def is_plate_top(name):
+    """True for a plate's top center joint origin (FM_WCS)."""
+    return leaf(name).lower() == PLATE_WCS.lower()
 
 
 def square_axis(v, tol=1e-3):
@@ -401,6 +440,16 @@ def format_ranges(ranges_cm):
 
 
 _RESERVED = {'CON', 'PRN', 'AUX', 'NUL'} | {'COM%d' % k for k in range(1, 10)} | {'LPT%d' % k for k in range(1, 10)}
+
+
+def job_file_name(part_name, ending=''):
+    """A new job's name: the part's file name plus the ending from Settings ('Machining'). Not added
+    twice when the part's name already ends with it."""
+    name = ' '.join((part_name or '').split()) or 'QuickStack Job'
+    ending = ' '.join((ending or '').split()) if isinstance(ending, str) else ''
+    if not ending or (' ' + name).lower().endswith(' ' + ending.lower()):
+        return name
+    return '{} {}'.format(name, ending)
 
 
 def safe_file_name(name, fallback='QuickStack Job', limit=80):

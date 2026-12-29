@@ -28,7 +28,7 @@ from . import names as nm
 from . import ops as qo
 from . import softjaw as SJ
 from . import trail
-from .library import Library
+from .library import Library, softjaw_zero
 from .fusion_register import library_path, open_library, active_design
 
 CMD_ID = 'QuickStack_SoftJaws'
@@ -657,6 +657,14 @@ class _Controller(object):
                                              'part\'s sharp corners.'.format(self.stack['name'], self.jaw['name']), 2, True)
         self.cmd.setDialogInitialSize(400, 300)
 
+    def _zero(self):
+        """(WCS choice, work offset) for the OP2 Softjaws setup, or None for the top of the jaws."""
+        from . import fusion_setup
+        from . import defaults as qd
+        from .fusion_register import load_config
+        return softjaw_zero(_job(self.design), self.lib.machines.get(self.stack.get('machine')),
+                            fusion_setup.op1_offset_now(), qd.get(load_config())['op1_wcs'])
+
     def execute(self):
         from . import fusion_stack
         i = self.inputs
@@ -736,12 +744,12 @@ class _Controller(object):
             fusion_setup.queue_fixtures(fusion_setup.OP2_NAME, 'op2')
             if self.retired_old:
                 notes.append('The OP 2 stack had to be rebuilt; the old one is hidden as "Workholding Op2 '
-                             '(old N)". If OP2 Softjaws already existed, re-pick its model (the new jaws). Only '
+                             '(old N)". If OP2 Softjaws already existed, re-pick its model (the new jaws) and check its WCS. Only '
                              'delete the old group once no setup lists its pieces as fixtures.')
         try:
             # A NEW setup, made inside the command like Orient's new setups (which have always
             # worked); generating from the after-close step took Fusion down.
-            notes += ['OP2 Softjaws: ' + n for n in fusion_setup.build_softjaw_setup(self.design)]
+            notes += ['OP2 Softjaws: ' + n for n in fusion_setup.build_softjaw_setup(self.design, self._zero())]
         except Exception as ex:
             notes.append('OP2 Softjaws setup not made: {}'.format(ex))
         try:

@@ -186,6 +186,7 @@ def layout(stack, plate_frames, holder, holder_frames, jaw, jaw_frames, stock_w,
         stock = mul(H, _get(holder_frames, mount_name, holder['name']))
         stock = mul(stock, mul(trans((off.get('x_cm', 0), off.get('y_cm', 0), off.get('z_cm', 0))),
                                rotz(off.get('rot_deg', 0))))
+        stock = mul(stock, trans((0.0, 0.0, -drop)))      # a dovetail reaches down into the fixture
         occ['stock'] = stock
         targets['stock'] = (nm.STOCK, stock)
         return {'occ': occ, 'targets': targets, 'slide': 0.0}
@@ -195,6 +196,7 @@ def layout(stack, plate_frames, holder, holder_frames, jaw, jaw_frames, stock_w,
 
     # --- jaws
     jaws = stack['jaws']
+    stock_w = stock_w + 2.0 * nm.low_inset(jaws, jaw)     # step edge to step edge
     pos = jaws['position']
     c_bolt_name = carriage_bolt(pos, carriage_frames)
     vpos = vise_seat_position(pos, holder_frames, carriage_frames)
