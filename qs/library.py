@@ -3,9 +3,9 @@
 A plain JSON file (no Fusion dependency) that can live on a shared drive.
 
   workholding  {urn: {urn, name, kind, joint_origins, jaw_interface?, jaw_counts?,
-                      cut_opening_cm?, notes, updated}}
+                      notes, updated}}
   machines     {id: {id, name, plates: [urn, ...], stock: StockRule dict,
-                     fusion_machine: str, notes, wcs?: {'op1': 'stock_top'|'plate_top'|'pallet'|'stock_bottom',
+                     fusion_machine: str, notes, wcs?: {'op1': ..., 'op2': ... (where new setups start),
                      'op1_offset'?: 1-6 (G54-G59, 1 when missing), 'softjaw'?: 'op1'}}}
   stacks       {id: {id, name, machine, adapter: {urn, position, rotation} | None,
                      plate: {urn, position, pattern, rotation} | None,
@@ -26,6 +26,7 @@ import time
 
 from . import dovetail as dt
 from . import names as nm
+from . import reach as RE
 from .orient import StockRule
 
 SCHEMA = 1
@@ -126,8 +127,8 @@ def stack_signature(stack, holder=None):
     return json.dumps(out, sort_keys=True)
 
 
-# Where new setups put their WCS. OP 1: Settings > Defaults, unless the machine has its own choice.
-# OP 2's is picked per job in Orient.
+# Where new setups put their WCS: set on each Machine, one choice for OP 1 and one OP 2 starts at (each
+# later op can be changed per job in Orient): the machine's table, the zero-point plate or the part's box.
 # 'Top' is always the side toward the spindle in that op, 'bottom' the side down on the jaws.
 WCS_MODEL_TOP = 'model_top'        # the part's box, top center
 WCS_STOCK_TOP = 'stock_top'        # stock box, top center
@@ -141,12 +142,13 @@ WCS_LABELS = {WCS_MODEL_TOP: 'Model Top Center',
               WCS_PALLET: 'Table Top Center',
               WCS_STOCK_BOTTOM: 'Stock Bottom Center',
               WCS_MODEL_BOTTOM: 'Model Bottom Center'}
+WCS_CHOICES = (WCS_PALLET, WCS_PLATE_TOP, WCS_MODEL_TOP)
+# No longer offered, but a job or machine that has one keeps it until someone picks another.
+OP1_WCS_OLD = (WCS_STOCK_TOP, WCS_STOCK_BOTTOM)
+OP2_WCS_OLD = (WCS_MODEL_BOTTOM,)
 OP1_WCS_DEFAULT = WCS_MODEL_TOP
-OP1_WCS = (WCS_MODEL_TOP, WCS_STOCK_TOP, WCS_PLATE_TOP, WCS_PALLET, WCS_STOCK_BOTTOM)
-OP2_WCS = (WCS_PALLET, WCS_PLATE_TOP, WCS_MODEL_TOP)      # Model Bottom Center: only where it's already chosen
 PLATE_WCS_CHOICES = (WCS_PLATE_TOP, WCS_PALLET)    # zeros on the plate: they don't move with the part
 OP2_WCS_DEFAULT = WCS_PALLET
-WCS_SETUPS = ('op1',)
 
 # Work offsets (Fusion's setup 'WCS Offset', job_workOffset): 1 = G54 ... 6 = G59.
 WORK_OFFSETS = tuple((n, 'G{}'.format(53 + n)) for n in range(1, 7))
@@ -184,12 +186,11 @@ def offset_label(n):
 
 
 def clean_wcs(wcs):
-    """A machine's own {'op1': choice, 'op1_offset'?, 'softjaw'?} (the last two only when they aren't
-    the usual G54 / top of the jaws). op1 is None when it uses the Settings default (unknown choices and
-    machines saved before 0.40 or with 0.40's 'part' included); the old per-machine 'op2' is
-    dropped, OP 2 is chosen per job now."""
+    """A machine's {'op1': choice, 'op2': choice, 'op1_offset'?, 'softjaw'?}. op1 / op2 are None where
+    it has none yet; the last two are there only when they aren't the usual G54 / top of the jaws."""
     wcs = wcs if isinstance(wcs, dict) else {}
-    out = {'op1': wcs.get('op1') if wcs.get('op1') in OP1_WCS else None}
+    ok = {'op1': WCS_CHOICES + OP1_WCS_OLD, 'op2': WCS_CHOICES + OP2_WCS_OLD}
+    out = {k: wcs.get(k) if wcs.get(k) in ok[k] else None for k in ok}
     if op1_offset(wcs.get('op1_offset')) != OP1_OFFSET:
         out['op1_offset'] = op1_offset(wcs.get('op1_offset'))
     if wcs.get('softjaw') == SOFTJAW_ZERO_OP1:
@@ -197,14 +198,15 @@ def clean_wcs(wcs):
     return out
 
 
-def machine_wcs(machine):
-    """The OP 1 WCS a machine sets for itself, or None: it uses the Settings default."""
-    return clean_wcs((machine or {}).get('wcs'))['op1']
+def machine_wcs(machine, key='op1'):
+    """The WCS set on this machine for 'op1' or 'op2', or None."""
+    return clean_wcs((machine or {}).get('wcs'))[key]
 
 
-def op1_wcs(machine, default=None):
-    """Where new OP 1 setups on this machine put their WCS: its own choice, else the Settings default."""
-    return machine_wcs(machine) or (default if default in OP1_WCS else OP1_WCS_DEFAULT)
+def wcs_choices(current, old):
+    """What a WCS list offers: Table Top, Zero Point Top and Model Top Center. `current` stays in the list if
+    it's one of the `old` choices, so a WCS never changes without being told to."""
+    return WCS_CHOICES + ((current,) if current in old else ())
 
 
 def machine_op1_offset(machine):
@@ -222,9 +224,9 @@ def softjaw_zero(job, machine, op1_now=None, default=None):
 
     Only a zero on the plate can be shared: one on OP 1's stock is somewhere else once the soft jaw
     vise is on, so that gives None too. When OP 1 is on this same machine its own offset is used:
-    op1_now (what its setup has now, maybe set by hand), else the job's saved one. default: OP 1 WCS
-    in Settings, for a machine without its own."""
-    choice = op1_wcs(machine, default)
+    op1_now (what its setup has now, maybe set by hand), else the job's saved one. default: the OP 1
+    WCS of a machine without its own (defaults.op1_wcs)."""
+    choice = machine_wcs(machine) or default or OP1_WCS_DEFAULT
     if machine_softjaw_zero(machine) != SOFTJAW_ZERO_OP1 or choice not in PLATE_WCS_CHOICES:
         return None
     job = job or {}
@@ -236,14 +238,8 @@ def softjaw_zero(job, machine, op1_now=None, default=None):
 
 
 def op2_wcs(choice):
-    """A job's OP 2 WCS choice, Table Top Center when unset or unknown."""
-    return choice if choice in OP2_WCS + (WCS_MODEL_BOTTOM,) else OP2_WCS_DEFAULT
-
-
-def op2_wcs_choices(current=None):
-    """What OP 2's WCS list offers. Model Bottom Center isn't offered any more, but a job or setting
-    that has it keeps showing it, so its WCS never changes without being told to."""
-    return OP2_WCS + ((WCS_MODEL_BOTTOM,) if current == WCS_MODEL_BOTTOM else ())
+    """A job's WCS choice for OP 2 (or later), Table Top Center when unset or unknown."""
+    return choice if choice in WCS_CHOICES + OP2_WCS_OLD else OP2_WCS_DEFAULT
 
 
 def _now():
@@ -351,9 +347,11 @@ class Library(object):
     # ------------------------------------------------------------ workholding
 
     def register(self, urn, name, kind, joint_origins, jaw_interface='', jaw_counts=None,
-                 cut_opening_cm=None, notes='', grip=None, ranges_cm=None, centering=True,
-                 carriage=None, dovetail=None, low_inset_cm=0.0):
-        """Add or update a workholding file. Raises LibraryError if its joint origins don't fit."""
+                 notes='', grip=None, ranges_cm=None, centering=True,
+                 carriage=None, range_jaw=None, reach=None, dovetail=None, low_inset_cm=0.0):
+        """Add or update a workholding file. Raises LibraryError if its joint origins don't fit.
+        range_jaw: urn of the jaw a vise's clamping range is for. reach: a jaw's measured distances
+        (reach.measure); the two together give the range of every other jaw."""
         if not urn:
             raise LibraryError('Save the design before registering it (it has no URN yet).')
         errs = nm.validate(kind, joint_origins)
@@ -366,8 +364,6 @@ class Library(object):
             errs.append('Enter a jaw type (e.g. "6in Kurt") so jaws can be matched to it.')
         if kind == nm.CHUCK and not jaw_counts:
             errs.append('Enter the jaw counts this chuck can run, e.g. 3, 6.')
-        if kind == nm.SOFT_JAW and not cut_opening_cm:
-            errs.append('Enter the soft jaw cut opening.')
         if kind == nm.VISE and carriage:
             ce = self.item(carriage)
             if ce is None or ce['kind'] != nm.CARRIAGE:
@@ -388,6 +384,9 @@ class Library(object):
                                 '(it has {}; add R for reversed jaws, e.g. AR).'.format(
                                     pos, 'vise' if kind == nm.VISE else 'chuck', pos.rstrip('R') or pos,
                                     ', '.join(positions) or 'none'))
+        if kind in nm.JAWED and ranges_cm and range_jaw:
+            if (self.item(range_jaw) or {}).get('kind') not in nm.JAWS:
+                errs.append('The jaw the clamping range is for is not a registered hard or soft jaw.')
         if errs:
             raise LibraryError('\n'.join(errs))
         entry = self.workholding.get(urn, {'urn': urn, 'added': _now()})
@@ -395,13 +394,15 @@ class Library(object):
                       'joint_origins': sorted(joint_origins), 'notes': notes, 'updated': _now()})
         for key, value in (('jaw_interface', jaw_interface.strip() or None),
                            ('jaw_counts', list(jaw_counts) if kind == nm.CHUCK else None),
-                           ('cut_opening_cm', cut_opening_cm if kind == nm.SOFT_JAW else None),
+                           ('cut_opening_cm', None),   # before 0.43.5; the gap is set per job in Orient
                            ('grip', dict(grip) if kind == nm.HARD_JAW and grip
                             and grip.get('type') == nm.GRIP_DOVETAIL else None),
                            ('ranges_cm', {k: list(v) for k, v in ranges_cm.items()}
                             if kind in nm.JAWED and ranges_cm else None),
                            ('dovetail', dovetail if kind == nm.FIXTURE and dovetail else None),
                            ('low_inset_cm', low_inset_cm if kind == nm.HARD_JAW and low_inset_cm else None),
+                           ('range_jaw', range_jaw if kind in nm.JAWED and ranges_cm and range_jaw else None),
+                           ('reach_cm', copy.deepcopy(reach) if kind in nm.JAWS and reach else None),
                            ('centering', False if kind == nm.VISE and not centering else None),
                            ('carriage', carriage if kind == nm.VISE and carriage else None)):
             if value is None:
@@ -448,8 +449,21 @@ class Library(object):
         holder = self.item(holder_urn)
         if not holder or holder['kind'] not in nm.JAWED:
             return []
-        iface = _iface(holder)
-        return [j for j in self.of_kind(*nm.JAWS) if _iface(j) == iface]
+        return self.jaws_of_type(holder.get('jaw_interface'))
+
+    def jaws_of_type(self, jaw_type):
+        want = _iface({'jaw_interface': jaw_type})
+        return [j for j in self.of_kind(*nm.JAWS) if _iface(j) == want]
+
+    def range_jaw_guess(self, jaw_type, urn=None):
+        """For Register: the jaw a vise's clamping range is for. The one it was saved with, else the
+        only hard jaw of its type (vendors give the range for their hard jaws), else None."""
+        fits = self.jaws_of_type(jaw_type)
+        saved = (self.item(urn) or {}).get('range_jaw')
+        if any(j['urn'] == saved for j in fits):
+            return saved
+        hard = [j for j in fits if j['kind'] == nm.HARD_JAW]
+        return hard[0]['urn'] if len(hard) == 1 else None
 
     def remove_item(self, urn):
         """Remove a workholding entry. Refuses while a stack still uses it."""
@@ -462,6 +476,10 @@ class Library(object):
         users = [w['name'] for w in self.workholding.values() if w.get('carriage') == urn]
         if users:
             raise LibraryError('Still the sliding carrier of: ' + ', '.join(sorted(users)))
+        users = [w['name'] for w in self.workholding.values() if w.get('range_jaw') == urn]
+        if users:
+            raise LibraryError('Still the jaw the clamping range is for on: {}. Pick another in Register '
+                               '(Range above is for) first.'.format(', '.join(sorted(users))))
         return self.workholding.pop(urn, None) is not None
 
     # ------------------------------------------------------------ machines
@@ -662,6 +680,10 @@ class Library(object):
             errs.append('{} runs {} jaws, not {}.'.format(
                 fixture['name'], ' or '.join(str(c) for c in fixture.get('jaw_counts', [])),
                 jaws.get('count')))
+        own = self._ranges_of(s)[1]
+        if not errs and own and own[1] <= own[0] + 1e-6:
+            errs.append('{} can\'t be used in jaw position {}: the jaws touch before the vise closes that far. '
+                        'Pick another position.'.format(je['name'], jaws.get('position')))
         return errs
 
     def rename_stack(self, stack_id, name):
@@ -705,18 +727,124 @@ class Library(object):
         carrier = self.item(holder.get('carriage')) if holder.get('carriage') else None
         return nm.vise_positions(holder.get('joint_origins', []), (carrier or {}).get('joint_origins'))
 
-    def clamp_range(self, stack):
-        """(min, max) cm the stack's jaws can clamp, or None if the vise has no range recorded."""
-        holder = self.item(stack.get('fixture'))
+    def _ranges_of(self, stack):
+        """(range as entered on the vise, range with the stack's own jaws), each (lo, hi) cm or None.
+        The second is None when it can't be worked out (range_note says why)."""
+        holder = self.item(stack.get('fixture')) or {}
         jaws = stack.get('jaws') or {}
-        ranges = (holder or {}).get('ranges_cm', {})
+        ranges = holder.get('ranges_cm') or {}
         turned = bool(jaws.get('reversed')) or jaws.get('position') == 'R'
-        r = ranges.get(nm.range_key(jaws.get('position'), turned, ranges))
+        entered = ranges.get(nm.range_key(jaws.get('position'), turned, ranges))
+        if not entered:
+            return None, None
+        entered, ref = tuple(entered), holder.get('range_jaw')
+        seat = jaws.get('seat') or nm.SEAT_STEP
+        if ref and ref == jaws.get('urn') and seat in (nm.SEAT_STEP, nm.SEAT_BASE_TOP):
+            return entered, entered                     # the vendor's own numbers, as they are
+        return entered, RE.shifted(entered, (self.item(ref) or {}).get('reach_cm'),
+                                   (self.item(jaws.get('urn')) or {}).get('reach_cm'), turned, seat)
+
+    def clamp_range(self, stack):
+        """(min, max) cm the stack's own jaws can clamp, or None if the vise has no range recorded.
+        The range as entered on the vise when it can't be worked out for these jaws."""
+        entered, own = self._ranges_of(stack)
+        r = own or entered
         if not r:
             return None
         # Held below the step, the jaw faces are closer together than the step edges the range is for.
-        low = 2.0 * nm.low_inset(jaws, self.item(jaws.get('urn')))
-        return (max(0.0, r[0] - low), r[1] - low)
+        jaws = stack.get('jaws')
+        low = 2.0 * nm.low_inset(jaws, self.item((jaws or {}).get('urn')))
+        r = (max(0.0, r[0] - low), r[1] - low)
+        return r[0], max(r)
+
+    def clamp_stock(self, stack):
+        """(cm, measured): how much of the stock's bottom this stack's flat jaws hold. Measured on the
+        jaw when it was registered, else the machine's number. None when it doesn't apply: no jaws,
+        or dovetail jaws (their depth is checked on its own)."""
+        jaws = (stack or {}).get('jaws')
+        jaw = self.item(jaws.get('urn')) if jaws else None
+        if jaw is None or nm.grip_of(jaw)['type'] == nm.GRIP_DOVETAIL:
+            return None
+        seat = jaws.get('seat') or nm.SEAT_STEP
+        turned = bool(jaws.get('reversed')) or jaws.get('position') == 'R'
+        machine = self.stock_rule(stack['machine']).clamp if stack.get('machine') in self.machines else 0.0
+        high = RE.grip_height(jaw.get('reach_cm'), turned, seat)
+        if high is None:
+            return machine, False
+        if seat == nm.SEAT_BASE_TOP and high < machine:
+            return machine, False                       # sits lower than the step: high is only the least
+        # Stock lifted by the stack's Adjustment or the job's Adjust position sits that much less deep in the jaws.
+        up = (stack.get('offsets') or {}).get('z_cm', 0.0) + (stack.get('shift') or (0.0, 0.0, 0.0))[2]
+        return max(0.0, high - up), True
+
+    def ranges_by_jaw(self, ranges_cm, range_jaw, jaw_type):
+        """For Register, before the vise is saved: what each jaw of this jaw type gets from the typed
+        ranges when they are for range_jaw. [(jaw name, {position: (lo, hi)} or None when it isn't
+        measured)], the jaw they are for first. A position the jaws can't be used in has lo == hi,
+        one that can't be worked out (range_jaw doesn't reverse) is None; reversed positions are
+        left out for jaws that don't reverse."""
+        ref = (self.item(range_jaw) or {}).get('reach_cm')
+        out = []
+        for j in sorted(self.jaws_of_type(jaw_type), key=lambda e: e['urn'] != range_jaw):
+            got = {}
+            for key, rng in sorted((ranges_cm or {}).items()):
+                turned = key.endswith('R')
+                if turned and not nm.is_reversible(j['joint_origins']):
+                    continue
+                r = tuple(rng) if j['urn'] == range_jaw else RE.shifted(rng, ref, j.get('reach_cm'), turned)
+                got[key] = (r[0], max(r)) if r else None
+            measured = j['urn'] == range_jaw or (ref and j.get('reach_cm'))
+            out.append((j['name'], got if measured else None))
+        return out
+
+    def range_note(self, stack):
+        """Why the stack's clamping range may be wrong for its jaws and what to do, or None."""
+        entered, own = self._ranges_of(stack)
+        if entered is None or own is not None:
+            return None
+        holder = self.item(stack['fixture'])
+        jaw, ref = self.item((stack.get('jaws') or {}).get('urn')), self.item(holder.get('range_jaw'))
+        if jaw is None:
+            return None
+        if ref is None:
+            if len(self.jaws_for(holder['urn'])) < 2:
+                return None                             # one jaw: the range can only be for that one
+            return ('The clamping range may be wrong for {}. Open {}, click Register and pick the jaw '
+                    'under "Range above is for".'.format(jaw['name'], holder['name']))
+        again = [e['name'] for e in ((ref, jaw) if ref is not jaw else (jaw,)) if not e.get('reach_cm')]
+        turned = bool(stack['jaws'].get('reversed')) or stack['jaws'].get('position') == 'R'
+        if not again and RE.grip_reach(ref['reach_cm'], turned) is None:
+            return ('The clamping range may be wrong for {} reversed: it is set for {}, which can\'t be '
+                    'reversed. Open {}, click Register and pick the right jaw under "Range above is '
+                    'for".'.format(jaw['name'], ref['name'], holder['name']))
+        if not again:                                   # measured, but without the grip this stack uses
+            again = [jaw['name']]
+        return ('The clamping range may be wrong for {}: {} not measured yet. Open {} and click '
+                'Register again.'.format(jaw['name'], ' and '.join(again) + (' is' if len(again) == 1 else ' are'),
+                                         'it' if len(again) == 1 else 'each'))
+
+    def stack_files(self, stack):
+        """What placing a stack needs: ([(urn, name)] of its library files, each once, in the order
+        they're placed, [what the stack uses that is no longer in the library])."""
+        files, gone = [], []
+
+        def need(urn, what):
+            entry = self.item(urn)
+            if entry is None:
+                if what:
+                    gone.append(what)
+            elif urn not in [u for u, _ in files]:
+                files.append((urn, entry['name']))
+            return entry
+        for part, what in (('adapter', 'adapter plate'), ('plate', None), ('riser', 'riser')):
+            if stack.get(part):
+                need(stack[part].get('urn'), what)
+        holder = need(stack.get('fixture'), 'vise/fixture')
+        if holder is not None and holder['kind'] == nm.VISE:
+            need((stack.get('jaws') or {}).get('urn'), 'jaws')
+            if holder.get('carriage'):
+                need(holder['carriage'], None)
+        return files, gone
 
     def broken_stacks(self):
         """{stack name: [problems]} for stacks that no longer validate (e.g. a file re-registered)."""

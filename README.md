@@ -6,22 +6,30 @@ ready to program. Built on the named-joint-origin idea from Forefront's Fixture 
 reworked around machines, stacks and stock prep.
 
 ## Commands (QUICKSTACK tab, Design and Manufacture workspaces)
-New Job, Orient Part and Adjust Stock are also in Manufacture > Milling > Setup, next to New Setup.
+New Job, Orient Part and Soft Jaws are also in Manufacture > Milling > Setup, next to New Setup.
+Choose which buttons show there in Settings > Defaults > Milling > Setup buttons.
 
 | Command | What it does |
 |---|---|
 | Rig | Click through a plate / vise / jaw / fixture to create its FM_ joint origins (no STEP needed) |
 | Register | Adds the open plate / vise / jaw / fixture design to the library |
-| Machine | A machine: its zero point plates, stock sizing rule, Fusion machine, and where new OP 1 setups put the WCS (the Settings default, or its own: Model Top Center, Stock Top Center, Zero Point Top Center, Table Top Center or Stock Bottom Center), which work offset they start with, and whether soft jaw cutting uses the same zero |
+| Machine | A machine: its zero point plates, stock sizing rule, Fusion machine, and where new OP 1 and OP 2 setups put the WCS (Table Top Center, Zero Point Top Center or Model Top Center), OP 1's work offset, and whether soft jaw cutting uses the same zero |
 | Stack | A named stack of fixtures for a machine (plate, position, rotation, vise, jaws, where the stock sits), optionally with a second vise on the same plate holding one long stock. After saving it can show the stack in 3D, or Check fit: build it at the smallest and largest opening and list parts that run into each other |
 | New Job | Pick a STEP (or a design): new Z-up design, part copied in, opens Orient. Or work in the open design itself, no copy |
 | New From Job | Start a new part from a programmed job (open, or an .f3d on your computer): same machine, stacks and stock settings, and the parent's operations in each new setup (not generated), with a list of what to re-pick. The parent is never changed |
-| Orient Part | Orient the part, pick the machine, stacks and templates, size the stock, Build. Creates/updates the Prep (dovetail stacks) and OP 1 setups, plus OP 2 … OP 6 as set by **Setups** (a new job starts with 1), and saves. Each later op: its stack, which side of the part sits down (OP 1 top down = the usual flip, a side or end, or a face you pick, angled ones too; X along edge, Turn 0/90/180/270°), WCS (Table Top Center, Zero Point Top Center or Model Top Center) and work offset (OP 1 starts at the machine's, G54 unless changed; OP 2 and later on the next ones up). Lowering Setups never deletes a setup. Each setup's Template sits right under its stack. Dovetail jaws can also grip flat stock on their dovetail edge (OP 1 grip; no Prep) |
+| Orient Part | Orient the part, pick the machine, stacks and templates, size the stock, Build. Creates/updates the Prep (dovetail stacks) and OP 1 setups, plus OP 2 … OP 6 as set by **Setups** (a new job starts with 1, or the number in Settings), and saves. Each later op: its stack, which side of the part sits down (OP 1 top down = the usual flip, a side or end, or a face you pick, angled ones too; X along edge, Turn 0/90/180/270°), WCS (Table Top Center, Zero Point Top Center or Model Top Center) and work offset (OP 1 starts at the machine's, G54 unless changed; OP 2 and later on the next ones up). Every op can also shift what it holds in X, Y and Z (**Adjust position**). Lowering Setups never deletes a setup. Each setup's Template sits right under its stack. Dovetail jaws can also grip flat stock on their dovetail edge (OP 1 grip; no Prep) |
 | Adjust Stock | Change the stock size or stacks of an oriented job without touching its orientation; stock is resized in place when its shape doesn't change |
 | Soft Jaws | Cut OP 2's soft jaw blanks (OP 2 sitting OP 1 top down): zero-clearance pocket from the part, relief corners for the chosen end mill |
+| Post | Post the job's setups into its work order folder: POSTED G-CODE by machine, CAMPLETE by op, tool lists in SETUP SHEETS. Won't post a setup with out-of-date toolpaths |
 | Library | Look through stacks, machines and workholding; show a stack in 3D; rename, duplicate or delete them. A stack's picture (taken by Show in 3D, or Picture from this view) shows here and under its list in Orient Part; pictures live in `pictures/` beside library.json |
-| Settings | Jobs folder (Fusion), shared library location (disk), defaults for New Job, New From Job and Orient Part (Part from, Face is, OP 1 WCS, OP 2 WCS and offset, Stock mode), dovetail prep template |
-| Help | Opens this guide (help/index.html) in a docked panel |
+| Settings | Jobs folder (Fusion), a folder for each work order, a shop settings file that sets up every computer the same, shared library location (disk), defaults for New Job, New From Job and Orient Part (Part from, Face is, Setups, OP 2 offset, Stock mode, OP 1 / OP 2 stacks and templates, prep template, jaw cut template), which buttons show in Milling > Setup |
+| Help | Opens the guide (help/index.html) in a docked panel: tabs for Each job, Set up, Problems and Joint origins, and a search box |
+
+## Starting a job from another add-in
+Another add-in (an order list, say) can start New Job with a file, a name, a stack and the stock size already
+chosen: `stacks()` and `new_job()` in `qs/fusion_api.py`. Orient Part opens as usual and you Build there.
+It can also choose the Fusion folder the job is saved in (`folder_id`); otherwise it's the jobs folder from Settings.
+Keep jobs local wins over both.
 
 ## Joint origins (each with Z pointing up as the part sits in use)
 | Kind | Joint origins |
@@ -32,7 +40,7 @@ New Job, Orient Part and Adjust Stock are also in Manufacture > Milling > Setup,
 | Vise | `FM_Center`, `FM_JawSeat_<pos>1/2` (X toward centre), optional `FM_BaseTop`, stud `FM_ZP_<pattern>` or `FM_Bottom` (bolts down only) |
 | Chuck | `FM_Center`, one `FM_JawSeat_A1`, stud; jaw counts entered at register (chucks can be registered, but chuck stacks can't be built yet) |
 | Hard jaw | `FM_Bolt` (matches the seat), `FM_Grip` (where the part sits), optional `FM_GripRev`, `FM_Grip2/3` |
-| Soft jaw | `FM_Bolt`, `FM_Grip`, cut opening entered at register |
+| Soft jaw | `FM_Bolt`, `FM_Grip` (the jaw gap is set per job in Orient Part) |
 | Fixture | `FM_Mount` (bottom centre of the stock), stud (or `FM_Bottom`) if it goes on a plate or adapter plate |
 | Sliding carrier | `FM_Bolt` (jaw position A), optional `FM_Bolt_B` (a second place the jaw bolts on), optional `FM_Slide` (its bottom on the vise ways) |
 
@@ -41,6 +49,11 @@ forward, R = reversed; with a two-position carrier `A, AR, B, BR`, where a trail
 position reversed). Reversed jaws are turned 180° on their bolt and grip on `FM_GripRev`
 (the 5th Axis V5 jaw has a dovetail on both sides of its rib). Orient keeps the clamp width inside it, cutting a dovetail down to the
 vise max when the stock is wide, and blocks stock the stack can't hold.
+
+The range is entered for one jaw (Register > *Range above is for*, which lists what
+each jaw gets). Register measures every jaw (bolt to
+gripping face, and how far its body sticks out), and QuickStack shifts the range for the other jaws on
+the same travel, never closer than where the jaws touch (`qs/reach.py`).
 
 Jaws match a vise by **jaw type** text (only letters and digits count, case ignored). Jaws can be *flat* or
 *5th Axis dovetail* (.080 deep, 75% of stock width, .250 min flats): dovetail stock is modeled
@@ -51,7 +64,7 @@ dovetail*; sizes per fixture, `qs/dovetail.py`). In OP 1 it gets its own Prep: t
 vise with the facing, dovetail and slot modeled. Prep's toolpaths aren't filled in for these.
 
 ## Prep toolpaths
-Settings > *Dovetail prep template* points at a `.f3dhsm-template` of the shop's prep ops. On
+Prep's *Template* (Orient Part, default in Settings > Defaults > Stacks and templates) is a template of the shop's prep ops, from Fusion's template library or a `.f3dhsm-template` file. On
 dovetail jobs Orient applies it to **Prep** and recognises each op by strategy and tool (no
 naming needed): facing as-is; 2D contour with an end mill = flats rough on the dovetail point
 edges, bottom = stock top - dovetail depth, roughing passes sized to the flat; 2D contour with a

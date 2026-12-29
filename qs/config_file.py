@@ -15,6 +15,8 @@ import json
 import os
 import time
 
+from . import shop
+
 UNREADABLE = '_unreadable'       # never written to disk: this read failed, don't save over the file
 LOST = 'settings_lost'           # written to disk: the settings were damaged; Settings clears it
 READ_TRIES, READ_WAIT = 5, 0.1   # a sync program (OneDrive) can hold the file for a moment
@@ -39,6 +41,10 @@ def where_jobs_go(cfg, job_is_local=False, job_in_cloud=False):
     if cfg.get(LOST):
         return BLOCKED, ('QuickStack\'s settings were damaged, so it can\'t tell whether jobs may go to the cloud. '
                          'Open Settings, check Where jobs are saved, and click OK.')
+    if cfg.get(shop.MISSING):
+        return BLOCKED, ('The shop settings file could not be read and there is no copy of it on this computer, so '
+                         'QuickStack can\'t tell whether jobs may go to the cloud. Check the server, or Settings > '
+                         'Shop settings.')
     if job_is_local and not job_in_cloud:
         return BLOCKED, ('This job was started with jobs kept on this computer (never the cloud), and that is '
                          'off in Settings now. Turn it back on to export the job.')

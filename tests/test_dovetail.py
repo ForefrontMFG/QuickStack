@@ -176,10 +176,10 @@ class PrepZeroTests(unittest.TestCase):
     def test_prep_uses_the_plate_and_the_first_ops_offset(self):
         trt = {'id': 't', 'wcs': {'op1': 'plate_top', 'op1_offset': 2}}
         table = {'id': 'v', 'wcs': {'op1': 'plate_top', 'op1_offset': 4}}
-        self.assertEqual(qd.prep_zero(trt, trt, 2, 'model_top'), ('plate_top', 2))
-        self.assertEqual(qd.prep_zero(trt, None, 2, 'model_top'), ('plate_top', 2))
-        self.assertEqual(qd.prep_zero(trt, table, 2, 'model_top'), ('plate_top', 4))
-        self.assertIsNone(qd.prep_zero({'id': 'x'}, None, 1, 'model_top'))
+        self.assertEqual(qd.prep_zero(trt, trt, 2, {}), ('plate_top', 2))
+        self.assertEqual(qd.prep_zero(trt, None, 2, {}), ('plate_top', 2))
+        self.assertEqual(qd.prep_zero(trt, table, 2, {}), ('plate_top', 4))
+        self.assertIsNone(qd.prep_zero({'id': 'x'}, None, 1, {}))
 
 
 if __name__ == '__main__':

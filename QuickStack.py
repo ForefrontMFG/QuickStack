@@ -15,7 +15,7 @@ if _HERE not in sys.path:
 for _name in [m for m in sys.modules if m == 'qs' or m.startswith('qs.')]:
     del sys.modules[_name]
 
-from qs import fusion_rig, fusion_register, fusion_machines, fusion_job, fusion_softjaw, fusion_settings, fusion_manage, fusion_help  # noqa: E402
+from qs import fusion_rig, fusion_register, fusion_machines, fusion_job, fusion_softjaw, fusion_post, fusion_settings, fusion_manage, fusion_help  # noqa: E402
 
 WORKSPACE = 'FusionSolidEnvironment'
 EXTRA_WORKSPACES = ('CAMEnvironment',)   # same buttons in Manufacture (Orient ends there)
@@ -23,45 +23,7 @@ TAB_ID = 'QuickStackTab'
 PANEL_ID = 'QuickStackPanel'            # 0.28 and older: one panel (removed on start)
 JOB_PANEL = ('QuickStackJobPanel', 'Each job')
 SETUP_PANEL = ('QuickStackSetupPanel', 'Set up')
-# Set up tools shown as icons; the rest sit in the Set up panel's dropdown.
-SETUP_PROMOTED = ('QuickStack_Rig', 'QuickStack_Library')
 RESOURCES = os.path.join(_HERE, 'resources')
-# Each-job buttons also shown in Manufacture > Milling > Setup, right after New Setup.
-MILLING_SETUP = ('CAMEnvironment', 'MillingTab', 'CAMJobPanel', 'CreateSetupCmd')
-MILLING_BUTTONS = ('QuickStack_NewJob', 'QuickStack_Orient', 'QuickStack_AdjustStock')
-
-
-def _milling_setup_panel():
-    ws_id, tab_id, panel_id, _ = MILLING_SETUP
-    ws = adsk.core.Application.get().userInterface.workspaces.itemById(ws_id)
-    tab = ws.toolbarTabs.itemById(tab_id) if ws else None
-    return tab.toolbarPanels.itemById(panel_id) if tab else None
-
-
-def _add_milling_buttons():
-    """New Job, Orient Part and Adjust Stock in Milling > Setup, after New Setup."""
-    panel = _milling_setup_panel()
-    if panel is None:
-        _log('Milling Setup panel not found: buttons not added there')
-        return
-    after = MILLING_SETUP[3] if panel.controls.itemById(MILLING_SETUP[3]) else ''
-    defs = adsk.core.Application.get().userInterface.commandDefinitions
-    for cmd_id in reversed(MILLING_BUTTONS):     # each goes right after New Setup
-        cd = defs.itemById(cmd_id)
-        if cd is None or panel.controls.itemById(cmd_id) is not None:
-            continue
-        ctrl = panel.controls.addCommand(cd, after, False) if after else panel.controls.addCommand(cd)
-        ctrl.isPromoted = True
-
-
-def _remove_milling_buttons():
-    panel = _milling_setup_panel()
-    if panel is None:
-        return
-    for cmd_id in MILLING_BUTTONS:
-        ctrl = panel.controls.itemById(cmd_id)
-        if ctrl:
-            ctrl.deleteMe()
 
 
 def _panel(create, workspace=WORKSPACE, which=None):
@@ -105,7 +67,7 @@ def _log(msg):
 
 
 def _build():
-    from qs import fusion_hublib, fusion_fixcache, fusion_preview, fusion_setup
+    from qs import fusion_hublib, fusion_fixcache, fusion_milling, fusion_preview, fusion_setup
     fusion_hublib.start()
     fusion_setup.start()
     fusion_fixcache.start()
@@ -119,9 +81,10 @@ def _build():
             pass
     _, job = _panel(True, which=JOB_PANEL)
     _, setup = _panel(True, which=SETUP_PANEL)
-    # Each job, in the order you use them.
+    # Each start() shows its button as an icon. Each job, in the order you use them.
     fusion_job.start(job, RESOURCES)
     fusion_softjaw.start(job, RESOURCES)
+    fusion_post.start(job, RESOURCES)
     fusion_help.start(job, RESOURCES)
     # One-time set up.
     fusion_rig.start(setup, RESOURCES)
@@ -129,12 +92,6 @@ def _build():
     fusion_machines.start(setup, RESOURCES)
     fusion_manage.start(setup, RESOURCES)
     fusion_settings.start(setup, RESOURCES)
-    for k in range(setup.controls.count):
-        ctrl = setup.controls.item(k)
-        try:
-            ctrl.isPromoted = ctrl.id in SETUP_PROMOTED
-        except Exception:
-            pass
     # Mirror the buttons into the other workspaces (controls only: one set of handlers).
     for ws_id in EXTRA_WORKSPACES:
         for which, panel in ((JOB_PANEL, job), (SETUP_PANEL, setup)):
@@ -149,11 +106,12 @@ def _build():
                     except Exception:
                         continue
                     if extra.controls.itemById(cd.id) is None:
-                        extra.controls.addCommand(cd).isPromoted = ctrl.isPromoted
+                        extra.controls.addCommand(cd).isPromoted = True
             except Exception as ex:
                 _log('mirror to {} failed: {}'.format(ws_id, ex))
     try:
-        _add_milling_buttons()
+        if not fusion_milling.start():
+            _log('Milling Setup panel not found: buttons not added there')
     except Exception as ex:
         _log('Milling Setup buttons failed: {}'.format(ex))
     _log('tab built: {} + {} buttons'.format(job.controls.count, setup.controls.count))
@@ -242,7 +200,8 @@ def stop(context):
     except Exception:
         pass
     try:
-        _remove_milling_buttons()
+        from qs import fusion_milling
+        fusion_milling.stop()
     except Exception:
         pass
     for ws_id in EXTRA_WORKSPACES:
@@ -262,6 +221,7 @@ def stop(context):
         fusion_manage.stop(setup)
         fusion_help.stop(job)
         fusion_settings.stop(setup)
+        fusion_post.stop(job)
         fusion_softjaw.stop(job)
         fusion_job.stop(job)
         fusion_machines.stop(setup)

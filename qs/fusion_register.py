@@ -2,6 +2,7 @@
 
 import copy
 import os
+import time
 import traceback
 
 import adsk.core
@@ -9,6 +10,7 @@ import adsk.fusion
 
 from . import dovetail as dt
 from . import names as nm
+from . import reach as RE
 from . import rig as R
 from .library import Library, LibraryError, DEFAULT_PATH, atomic_write_json
 
@@ -48,6 +50,7 @@ def load_config():
     else:
         _LAST_GOOD.clear()
         _LAST_GOOD.update(copy.deepcopy(cfg))
+    cfg = _with_shop(cfg)
     if note and note not in _CONFIG_NOTES:
         _CONFIG_NOTES.add(note)                      # tell the user once per session
         try:
@@ -57,15 +60,61 @@ def load_config():
     return cfg
 
 
+SHOP_COPY = 'shop-settings-copy.json'     # in CONFIG_DIR: the shop file as last read
+SHOP_EVERY = 10                           # seconds between looks at the shop file (it can be on a slow server)
+_SHOP = {}                                # {'path', 'at', 'shop', 'note'} from the last look
+
+
+def forget_shop():
+    """Read the shop file again next time."""
+    _SHOP.clear()
+
+
+def _with_shop(own):
+    """This computer's settings with the shop's on top, when Settings says where the shop file is."""
+    from . import config_file, shop
+    path = own.get(shop.KEY)
+    if not path:
+        return own
+    now = time.monotonic()
+    if _SHOP.get('path') != path or now - _SHOP['at'] > SHOP_EVERY:
+        got, note = shop.fetch(path, os.path.join(CONFIG_DIR, SHOP_COPY))
+        if got is not None and note is None:
+            shop.keep_copy(got, path, os.path.join(CONFIG_DIR, SHOP_COPY), atomic_write_json)
+        _SHOP.update(path=path, at=time.monotonic(), shop=got, note=note)
+        if note and note not in _CONFIG_NOTES:
+            _CONFIG_NOTES.add(note)
+            try:
+                adsk.core.Application.get().userInterface.messageBox(
+                    note + ('' if got is not None else '\n\nJobs are only saved if this computer has its own local '
+                                                       'jobs folder set.'), 'QuickStack')
+            except Exception:
+                pass
+    got = _SHOP['shop']
+    if got and got.get('local_jobs') and not own.get('local_jobs') and not own.get(config_file.UNREADABLE):
+        # From now on it's this computer's own setting too: no edit of the shop file can turn it off.
+        own = dict(own, local_jobs=True)
+        try:
+            _write_config(own)
+        except OSError:
+            pass
+    return shop.apply(own, got, _SHOP['note'])
+
+
+def _write_config(own):
+    atomic_write_json(CONFIG_PATH, own)
+    _LAST_GOOD.clear()
+    _LAST_GOOD.update(copy.deepcopy(own))
+
+
 def save_config(cfg):
     """Whole file or nothing (a half-written one reads as damaged). Refuses settings that came from
     a failed read: they would replace the real ones."""
     from . import config_file
     if cfg.get(config_file.UNREADABLE):
         raise RuntimeError('The settings file could not be read, so it was not changed:\n' + CONFIG_PATH)
-    atomic_write_json(CONFIG_PATH, cfg)
-    _LAST_GOOD.clear()
-    _LAST_GOOD.update(copy.deepcopy(cfg))
+    from . import shop
+    _write_config(shop.strip(cfg))                    # the shop's settings stay in the shop file
 
 
 def library_path():
@@ -151,9 +200,48 @@ def configuration_table(design):
     return '{} ({} rows)'.format(name, rows)
 
 
+def jaw_reach(design):
+    """(distances, problem): the jaw's bolt-to-gripping-face distances and how far its bodies stick out
+    (reach.measure), from the file's top-level joint origins and visible bodies. Distances are None,
+    and problem says what to do, when any of it can't be measured: without the bodies, a jaw that
+    sticks out past its gripping face would seem to close further than it can."""
+    root = design.rootComponent
+    frames = {}
+    for jo in root.jointOrigins:
+        try:
+            m = jo.transform
+            frames[jo.name] = [[m.getCell(r, c) for c in range(4)] for r in range(4)]
+        except Exception:
+            pass
+    bolt = nm.find(list(frames), nm.BOLT)
+    if bolt is None or nm.find(list(frames), nm.GRIP) is None:
+        return None, 'Could not measure this jaw: it needs FM_Bolt and FM_Grip at the top level of the file.'
+    b = frames[bolt]
+    x, y, o = ([b[r][c] for r in range(3)] for c in (0, 1, 3))
+    along, across = adsk.core.Vector3D.create(*x), adsk.core.Vector3D.create(*y)
+    mm = adsk.core.Application.get().measureManager
+    ends, points = [], []
+    for body in list(root.bRepBodies) + [q for occ in root.allOccurrences if occ.isLightBulbOn
+                                         for q in occ.bRepBodies]:
+        if not (body.isSolid and body.isVisible):
+            continue
+        try:
+            box = mm.getOrientedBoundingBox(body, along, across)
+            c = box.centerPoint
+        except Exception:
+            return None, 'Could not measure this jaw: Fusion can\'t measure its body "{}".'.format(body.name)
+        mid = (c.x - o[0]) * x[0] + (c.y - o[1]) * x[1] + (c.z - o[2]) * x[2]
+        ends += [mid - box.length / 2.0, mid + box.length / 2.0]
+        points += [(p.x, p.y, p.z) for p in (v.geometry for v in body.vertices)]
+    if not ends:
+        return None, 'Could not measure this jaw: its bodies are hidden. Show them, then click Register again.'
+    return RE.measure(frames, (min(ends), max(ends)), points), None
+
+
 # ------------------------------------------------------------------ command
 
 KIND_ITEMS = [(k, nm.KIND_LABELS[k]) for k in nm.KINDS]
+NOT_SET = '(not set)'
 
 
 class _Created(adsk.core.CommandCreatedEventHandler):
@@ -251,18 +339,24 @@ def _build(cmd):
                    '(A = jaws forward, R = jaws reversed). With more than one position (e.g. a carrier '
                    'with two jaw positions), add R to a position for its reversed range: '
                    '"A 0-60, AR 50-110, B 40-100, BR 90-150". For dovetail jaws this is the dovetail width.')
+    rj = inputs.addDropDownCommandInput('range_jaw', 'Range above is for', adsk.core.DropDownStyles.TextListDropDownStyle)
+    rj.tooltip = 'The jaw the clamping range you typed is for, usually the vendor\'s hard jaw.'
+    rj.tooltipDescription = ('Other jaws grip closer to or further from their bolts, so on the same vise they '
+                             'open to a different range. QuickStack works theirs out from this one. Changing it leaves '
+                             'the typed range alone and changes what the other jaws get (listed below).')
+    inputs.addTextBoxCommandInput('range_list', 'Each jaw gets (mm)', '', 3, True)
     inputs.addStringValueInput('counts', 'Jaw counts (chuck)',
                                ', '.join(str(c) for c in existing.get('jaw_counts', [])) if existing else '3')
-    inputs.addValueInput('opening', 'Jaw gap when cutting (soft jaw)', 'mm',
-                         adsk.core.ValueInput.createByReal((existing or {}).get('cut_opening_cm', 2.54)))
     inputs.addStringValueInput('notes', 'Notes', existing.get('notes', '') if existing else '')
     inputs.addTextBoxCommandInput('found', 'Joint origins', '', 6, True)
     inputs.addTextBoxCommandInput('check', 'Check', '', 4, True)
     _fit_rows(inputs.addTextBoxCommandInput('lib', 'Library', library_path(), 2, True), library_path())
 
     cmd.setDialogInitialSize(420, 520)
+    reach, reach_problem = jaw_reach(design)
     state = {'fm_keys': fm_keys, 'design': design, 'doc': doc, 'carriages': state_carriages, 'lib': lib,
-             'carriage_keys': carriage_keys,
+             'carriage_keys': carriage_keys, 'urn': doc.dataFile.id if doc.dataFile else None,
+             'reach': reach, 'reach_problem': reach_problem, 'range_jaws': {}, 'range_type': None,
              'existing': existing is not None}
 
     on_change = _Changed(state)
@@ -292,9 +386,61 @@ def _dovetail(inputs):
     return {key: inputs.itemById('dv_' + key).value for key, _, _, _ in dt.FIELDS}
 
 
+def _fill_range_jaws(inputs, state):
+    """Range above is for: the jaws of the vise's jaw type, refilled when the type changes."""
+    jaw_type = inputs.itemById('iface').value
+    if state['range_type'] == jaw_type:
+        return
+    state['range_type'] = jaw_type
+    dd = inputs.itemById('range_jaw')
+    jaws = state['lib'].jaws_of_type(jaw_type) if jaw_type.strip() else []
+    from .fusion_machines import _named
+    state['range_jaws'] = {lab: j['urn'] for lab, j in _named(jaws).items()}
+    guess = state['lib'].range_jaw_guess(jaw_type, state['urn']) if jaws else None
+    dd.listItems.clear()
+    for lab in [NOT_SET] + sorted(state['range_jaws']):
+        dd.listItems.add(lab, state['range_jaws'].get(lab) == guess)
+
+
+def _show_ranges(inputs, state, shown):
+    """Each jaw gets: the range of every jaw on this vise, from what is typed and picked now."""
+    box, jaw, text = inputs.itemById('range_list'), _range_jaw(inputs, state), ''
+    if shown and jaw:
+        try:
+            ranges = nm.parse_ranges(inputs.itemById('ranges').value)
+        except ValueError:                             # Check says what is wrong with it
+            ranges = {}
+        if ranges:
+            text = nm.ranges_by_jaw_text(state['lib'].ranges_by_jaw(ranges, jaw, inputs.itemById('iface').value))
+    box.isVisible = bool(text)
+    box.text = text
+    _fit_rows(box, text)
+
+
+def _range_jaw(inputs, state):
+    item = inputs.itemById('range_jaw').selectedItem
+    return state['range_jaws'].get(item.name) if item else None
+
+
 def _kind(inputs):
     label = inputs.itemById('kind').selectedItem.name
     return next(k for k, lab in KIND_ITEMS if lab == label)
+
+
+def _flat_hard_jaw(inputs):
+    return _kind(inputs) == nm.HARD_JAW and _grip(inputs) is None
+
+
+def _heights_text(inputs, state):
+    """What was measured on a flat hard jaw, so a wrong pick in Rig shows here."""
+    high = ((state['reach'] or {}).get('heights') or {}) if _flat_hard_jaw(inputs) else {}
+    if not high:
+        return None
+    um = state['design'].unitsManager
+    labels = {nm.GRIP: '', nm.GRIP_REV: ' (reversed)'}
+    return 'Grips the bottom {} of the stock.'.format(', '.join(
+        um.formatInternalValue(cm, um.defaultLengthUnits, True) + labels.get(name, ' ({})'.format(name))
+        for name, cm in sorted(high.items())))
 
 
 def _rigged_jaws_on(design):
@@ -368,8 +514,25 @@ def _problems(inputs, state):
                             'it is picked as the Sliding carrier.'.format(missing[0], ', '.join(positions) or 'none'))
             elif not ranges:
                 warns.append('No clamping range: jobs won\'t check that the stock fits this vise.')
+            elif state['range_jaws']:
+                jaws = state['lib'].jaws_of_type(inputs.itemById('iface').value)
+                if _range_jaw(inputs, state) is None:
+                    if len(jaws) > 1:
+                        warns.append('Pick the jaw the clamping range is for. Without it, every jaw on this vise '
+                                     'gets the same range.')
+                else:
+                    again = [j['name'] for j in jaws if not j.get('reach_cm')]
+                    if again and len(jaws) > 1:
+                        warns.append('Not measured yet: {}. Open each one and click Register again, so its own '
+                                     'clamping range can be worked out.'.format(', '.join(again)))
         except ValueError as ex:
             errs.append(str(ex))
+    if kind in nm.JAWS and not state['reach']:
+        warns.append(state['reach_problem'] + ' Until then its own clamping range can\'t be worked out.')
+    if _flat_hard_jaw(inputs) and state['reach'] and not state['reach'].get('heights'):
+        warns.append('Could not measure how far up the stock this jaw grips: nothing on the jaw goes up from '
+                     'FM_Grip. Check that FM_Grip is on the step the stock sits on. Until then Orient Part '
+                     'uses the machine\'s Jaws grip number.')
     loose = loose_occurrences(design)
     if loose:
         errs.append('Not grounded (would stay behind when the fixture moves): ' + ', '.join(loose))
@@ -389,9 +552,12 @@ def _refresh(inputs, state):
     for key, _, _, _ in dt.FIELDS:
         inputs.itemById('dv_' + key).isVisible = _dovetail(inputs) is not None
     inputs.itemById('ranges').isVisible = kind in nm.JAWED
+    inputs.itemById('range_jaw').isVisible = kind in nm.JAWED
+    if kind in nm.JAWED:
+        _fill_range_jaws(inputs, state)
+    _show_ranges(inputs, state, kind in nm.JAWED)
     inputs.itemById('centering').isVisible = kind == nm.VISE
     inputs.itemById('carriage').isVisible = kind == nm.VISE
-    inputs.itemById('opening').isVisible = kind == nm.SOFT_JAW
     found = state['fm_keys']
     text = '\n'.join(found) if found else 'No FM_ joint origins found.'
     inputs.itemById('found').text = text
@@ -400,6 +566,9 @@ def _refresh(inputs, state):
     lines = ['✖ ' + e for e in errs] + ['⚠ ' + w for w in warns]
     if not errs:
         lines.insert(0, '✔ Ready to {}.'.format('update' if state['existing'] else 'register'))
+    high = _heights_text(inputs, state)
+    if high:
+        lines.append(high)
     inputs.itemById('check').text = '\n'.join(lines)
     _fit_rows(inputs.itemById('check'), '\n'.join(lines))
 
@@ -447,7 +616,6 @@ class _Execute(adsk.core.CommandEventHandler):
                 joint_origins=self.state['fm_keys'],
                 jaw_interface=inputs.itemById('iface').value,
                 jaw_counts=counts,
-                cut_opening_cm=inputs.itemById('opening').value if kind == nm.SOFT_JAW else None,
                 notes=inputs.itemById('notes').value,
                 grip=_grip(inputs) if kind == nm.HARD_JAW else None,
                 ranges_cm=nm.parse_ranges(inputs.itemById('ranges').value) if kind in nm.JAWED else None,
@@ -455,6 +623,8 @@ class _Execute(adsk.core.CommandEventHandler):
                 dovetail=_dovetail(inputs),
                 low_inset_cm=max(0.0, inputs.itemById('low_inset').value) if inputs.itemById('low_inset').isVisible
                 else 0.0,
+                range_jaw=_range_jaw(inputs, self.state) if kind in nm.JAWED else None,
+                reach=self.state['reach'] if kind in nm.JAWS else None,
                 carriage=self.state['carriages'].get(inputs.itemById('carriage').selectedItem.name)
                 if kind == nm.VISE else None)
             lib.save()

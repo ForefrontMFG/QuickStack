@@ -291,6 +291,8 @@ class FusionSide(unittest.TestCase):
         c._op_value = lambda k, suffix: (sizes or {}).get(suffix, 0.0)     # Jaws close on
         c._op_shift, c._fmt = (lambda k: shift), (lambda cm: '{:.2f} mm'.format(cm * 10))
         c._op_pose, c._op_turn, c._op_x_dir = (lambda k: 'top'), (lambda k: 0), (lambda k: None)
+        c.last_rec, c.gaps, c.built = {}, {'op2': 5}, True
+        c.lib.range_note.return_value = None
         c._last_extents, c._last_o, c.retired = ((0, 0, 0), (10, 5, 2)), None, []
         plan = types.SimpleNamespace(part_offset=(-5, -2.5, .5), size=(11, 6, 3))
         held = X.held_frame(X.ident(), *ops.held_pose((-5, -2.5, .5), (5, 2.5, 2.5), 'top', 0)[:4])
@@ -303,7 +305,7 @@ class FusionSide(unittest.TestCase):
         only_op2 = lambda d, create=True, key='op1': object() if key == 'op2' else None
         with mock.patch.object(S, '_group', side_effect=only_op2), mock.patch.object(S, 'pieces_match', return_value=True), \
                 mock.patch.object(S, 'jaws_are_copies', return_value=True), fake('reposition_stack', {'across': across}), \
-                fake('place_stack', None), fake('shift_stack', True), fake('retire_stack', True), \
+                fake('place_stack', None), mock.patch.object(S, 'stack_problem', return_value=None), fake('shift_stack', True), fake('retire_stack', True), \
                 mock.patch.object(self.U, 'has_setups', return_value=True), mock.patch.object(J, '_save'):
             notes = c._place_extra_stacks(d, plan, None)
         self.frame = (held, json.loads(d.store['held_frames'])['op2'], json.loads(d.store['extra_widths'])['op2'])
@@ -393,17 +395,12 @@ class FusionSide(unittest.TestCase):
 
     def test_plate_top_center_without_a_plate_says_so(self):
         from qs import library as L
-        for flip, want in ((False, ('stock', 'top')), (True, ('model', 'top'))):
+        for flip in (False, True):
             notes = []
             with mock.patch.object(self.U, '_origin_box') as box, mock.patch.object(self.U, '_wcs'):
                 self.U._place_wcs(MagicMock(), L.WCS_PLATE_TOP, None, flip, notes, None)
-            self.assertEqual(box.call_args[0][1:3], want)
+            self.assertEqual(box.call_args[0][1:3], ('model', 'top'))
             self.assertIn('Zero Point Top Center could not be used', notes[0])
-
-    def test_settings_reset_keeps_offset_and_softjaw_zero(self):
-        ms = [{'name': 'VF2', 'wcs': {'op1': 'plate_top', 'op1_offset': 2, 'softjaw': 'op1'}}]
-        self.settings(ms, True)
-        self.assertEqual(ms[0]['wcs'], {'op1': None, 'op1_offset': 2, 'softjaw': 'op1'})
 
     def orient_offsets(self, rec, built, op2_machine):
         """Offsets Orient Part ends on after OP 2's stack is picked: OP 1 on the rotary (G55)."""
@@ -436,26 +433,6 @@ class FusionSide(unittest.TestCase):
         rec = {'op1_offset': 2, 'op2_offset': 3, 'op_count': 1}
         self.assertEqual(self.orient_offsets(rec, True, 'table')[0], 5)
         self.assertIsNone(self.orient_offsets(dict(rec, op_count=2), True, 'table')[0])
-
-    def settings(self, machines, reset):
-        import importlib
-        F = importlib.import_module('qs.fusion_settings')
-        c = object.__new__(F._Controller)
-        c.lib = MagicMock()
-        c.lib.machine_list.return_value = machines
-        c.inputs = MagicMock()
-        c.inputs.itemById.return_value = types.SimpleNamespace(value=reset)
-        return c, c._reset_own_wcs()
-
-    def test_settings_resets_machines_only_when_ticked(self):
-        ms = [{'name': 'DVF 1', 'wcs': {'op1': 'stock_top'}}, {'name': 'DVF 2', 'wcs': {'op1': None}}]
-        c, note = self.settings(ms, False)
-        self.assertIsNone(note)
-        self.assertFalse(c.lib.save.called)
-        c, note = self.settings(ms, True)
-        self.assertTrue(note.endswith('DVF 1'))
-        self.assertEqual(ms[0]['wcs'], {'op1': None})
-        self.assertTrue(c.lib.save.called)
 
     # ------------------------------------------------------------ Fusion library
 

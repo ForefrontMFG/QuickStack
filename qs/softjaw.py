@@ -15,6 +15,66 @@ TOL = 1e-5            # cm, endpoint matching
 SHARP_DEG = 5.0       # corners turning less than this are treated as smooth (tangent)
 
 
+MIN_BITE = 0.254      # cm (.100"): least jaw under each side of the part before Orient warns
+
+
+def auto_gap(width, clamp=None, step=0.127, unsure=False):
+    """Jaw gap (cm) to cut soft jaws at, for a part `width` across the jaws: about half the part,
+    rounded down to `step`, so each jaw reaches a quarter of the way under it. Kept inside the
+    vise's clamping range, 1 mm off its ends when there is room (so the jaws can still tighten).
+    unsure: the range may not be right for these jaws (check_gap), so it can't rule the part out."""
+    g = math.floor(width / 2.0 / step + 1e-9) * step or width / 2.0
+    if clamp and not (unsure and clamp[0] >= width - 1e-9):
+        lo, hi = clamp
+        room = 0.1 if hi - lo > 0.2 else 0.0
+        if g < lo + room:
+            g = lo + room
+            if width - g < 2.0 * MIN_BITE:            # narrow part: every bit of jaw counts
+                g = lo
+        g = min(g, hi - room)
+    return g
+
+
+def check_gap(gap, width=None, clamp=None, fmt=None, auto=True, unsure=False):
+    """(error, warning) for a jaw gap, each None when fine. width: the part across the jaws.
+    auto: typing 0 lets QuickStack pick the gap (Orient Part, not Soft Jaws).
+    unsure: the range may not be right for these jaws (library.range_note), so a gap outside it is a
+    warning: jaws already cut at that gap must still build."""
+    fmt = fmt or (lambda cm: '{:.1f} mm'.format(cm * 10))
+    or_auto = ', or 0 to let QuickStack pick it.' if auto else '.'
+    outside = None
+    if unsure and clamp:
+        if not (clamp[0] - 1e-6 <= gap <= clamp[1] + 1e-6):
+            outside = ('Jaw gap {} is outside the vise\'s clamping range ({} to {}), but that range may be wrong for '
+                       'these jaws. Check that they really open to it.'.format(fmt(gap), fmt(clamp[0]), fmt(clamp[1])))
+        clamp = None
+    if width is not None and clamp and clamp[0] >= width - 1e-9:
+        return ('the part is {} across the jaws, but this stack\'s jaws only close to {}, so there is no jaw to '
+                'cut into. Pick another stack, or turn the part.'.format(fmt(width), fmt(clamp[0])), None)
+    if clamp and not (clamp[0] - 1e-6 <= gap <= clamp[1] + 1e-6):
+        return ('Jaw gap {} is outside what this stack\'s jaws open to ({} to {}). Type a gap in that range'
+                '{}'.format(fmt(gap), fmt(clamp[0]), fmt(clamp[1]), or_auto), None)
+    if width is not None and gap >= width - 1e-6:
+        return ('Jaw gap {} is as wide as the part ({} across the jaws), so there is no jaw to cut into. Type a '
+                'smaller gap{}'.format(fmt(gap), fmt(width), or_auto), None)
+    if width is not None and (width - gap) / 2.0 < MIN_BITE - 1e-6:
+        thin = 'Jaw gap {} leaves only {} of jaw under each side of the part.'.format(
+            fmt(gap), fmt((width - gap) / 2.0))
+        return None, '{} {}'.format(outside, thin) if outside else thin
+    return None, outside
+
+
+def start_gap(rec, key, built):
+    """The gap a job already has for an op, or None to let QuickStack pick it: one typed in Orient
+    or used by Soft Jaws, incl. jobs cut before Orient had the gap (saved with Soft Jaws only)."""
+    rec = rec or {}
+    if not built:
+        return None                                   # New From Job: another part, another gap
+    if key + '_gap' in rec:
+        return rec[key + '_gap'] if rec.get(key + '_gap_set') else None
+    return (rec.get('softjaw') or {}).get('opening_cm') if key == 'op2' else None
+
+
 def _sub(a, b):
     return (a[0] - b[0], a[1] - b[1])
 
@@ -240,24 +300,102 @@ def relief_radius(tool_d, room=0.0102):
     return (tool_d + room) / 2.0
 
 
-def levels(d_main, d_tip, slices, boss_slices=None, clearance=0.0254):
+EDGE = 0.001          # cm: how far inside a change of shape the part is sliced (right on it is ambiguous)
+FIT = 0.0005          # cm: an outline this close to another one's wall counts as on it
+
+
+def _stops(a, b, n, changes):
+    """Depths to slice the part at between a and b: just inside both ends of every stretch between
+    two changes of shape (so a thin flange can't be missed, and a sloped wall is seen at its
+    widest), plus the middles of n even bands for curved walls."""
+    ends = [a]
+    for c in sorted(changes):
+        if ends[-1] + 4 * EDGE < c < b - 4 * EDGE:
+            ends.append(c)
+    ends.append(b)
+    out = []
+    for lo, hi in zip(ends, ends[1:]):
+        out += [lo + EDGE, hi - EDGE] if hi - lo > 4 * EDGE else [(lo + hi) / 2.0]
+    for k in range(n):
+        d = a + (b - a) * (k + 0.5) / n
+        if all(abs(d - e) > EDGE for e in ends):          # not right on a change
+            out.append(d)
+    out.sort()
+    return [d for k, d in enumerate(out) if k == 0 or d - out[k - 1] > 1e-9], ends
+
+
+def levels(d_main, d_tip, slices, boss_slices=None, clearance=0.0254, changes=()):
     """Pocket levels in depth from the jaw top (cm, positive into the jaw).
 
     d_main: the part's main resting face; d_tip: the deepest point of the part (a boss on its
-    bottom), equal to d_main when there is none. Returns [(d_section, d_floor)]: cut the outline
-    found at d_section from the jaw top down to d_floor. The main band floors exactly on the
-    resting face (zero clearance); a boss gets a second, deeper level with `clearance` under it."""
+    bottom), equal to d_main when there is none. changes: depths where the part's shape changes.
+    Returns [(d_section, d_floor)]: cut the outline found at d_section from the jaw top down to
+    d_floor. The main band floors exactly on the resting face (zero clearance); a boss goes deeper:
+    each outline down to where the next one takes over, with `clearance` under its steps and tip."""
     if d_main <= 1e-6:
         raise ValueError('The part does not reach into the jaws.')
-    out = []
-    n = max(1, slices)
-    for k in range(n):
-        a, b = d_main * k / n, d_main * (k + 1) / n
-        out.append(((a + b) / 2.0, d_main))
+    out = [(d, d_main) for d in _stops(0.0, d_main, max(1, slices), changes)[0]]
     if d_tip - d_main > 1e-4:
-        m = max(1, boss_slices or n)
-        for k in range(m):
-            a = d_main + (d_tip - d_main) * k / m
-            b = d_main + (d_tip - d_main) * (k + 1) / m
-            out.append(((a + b) / 2.0, b + (clearance if k == m - 1 else 0.0)))
+        stops, ends = _stops(d_main, d_tip, max(1, boss_slices or slices), changes)
+        for k, d in enumerate(stops):
+            step = min(e for e in ends if e > d)
+            nxt = stops[k + 1] if k + 1 < len(stops) else step
+            out.append((d, nxt if nxt < step else step + clearance))
     return out
+
+
+def _off(pt, poly):
+    """Distance from pt to the polygon's outline."""
+    best = float('inf')
+    for k in range(len(poly)):
+        a, b = poly[k - 1], poly[k]
+        d = _sub(b, a)
+        n = d[0] * d[0] + d[1] * d[1]
+        t = 0.0 if n < 1e-18 else max(0.0, min(1.0, ((pt[0] - a[0]) * d[0] + (pt[1] - a[1]) * d[1]) / n))
+        best = min(best, math.hypot(a[0] + t * d[0] - pt[0], a[1] + t * d[1] - pt[1]))
+    return best
+
+
+def covers(big, small, tol=FIT):
+    """Is the outline `small` nowhere outside the outline `big` (both point lists)?"""
+    for k in (0, 1):
+        if (min(p[k] for p in small) < min(p[k] for p in big) - tol or
+                max(p[k] for p in small) > max(p[k] for p in big) + tol):
+            return False
+    if not all(inside(p, big) or _off(p, big) <= tol for p in small):
+        return False
+    # A notch in big narrower than small's points are apart shows as big's own points inside small.
+    return not any(inside(p, small) and _off(p, small) > tol for p in big)
+
+
+def needed(sections):
+    """Which sections have to be cut. sections: [(outer outlines, floor)], outlines as point lists.
+    One whose outlines all lie inside others cut at least as deep adds nothing but needless corner
+    reliefs in the pocket's walls. A section without outlines couldn't be judged: it's kept.
+    Returns their indexes, in order."""
+    def size(poly):
+        return abs(sum(_cross(poly[k - 1], poly[k]) for k in range(len(poly)))) / 2.0
+
+    order = sorted(range(len(sections)), key=lambda i: (-sections[i][1], -sum(size(q) for q in sections[i][0]), i))
+    keep, cut = [], []                                  # cut: outlines already in, deepest first
+    for i in order:
+        polys = sections[i][0]
+        if polys and all(any(covers(b, q) for b in cut) for q in polys):
+            continue
+        keep.append(i)
+        cut += polys
+    return sorted(keep)
+
+
+def resting_face(faces, exposed):
+    """The face the part rests on: the one with the most area that can touch the pocket floor.
+    faces: [(area, z)]; exposed(k): the share (0..1) of face k with no part deeper below it, which
+    is slow to find, so only asked while it can matter. Returns z, or None."""
+    best, z = 0.0, None
+    for k in sorted(range(len(faces)), key=lambda k: -faces[k][0]):
+        if faces[k][0] <= best:
+            break
+        a = faces[k][0] * exposed(k)
+        if a > best:
+            best, z = a, faces[k][1]
+    return z

@@ -439,6 +439,24 @@ def format_ranges(ranges_cm):
                      for k, v in sorted((ranges_cm or {}).items()))
 
 
+def ranges_by_jaw_text(rows):
+    """Library.ranges_by_jaw as lines for Register: 'Soft jaw: A 0-31.5, B 31.3-70.9'."""
+    def one(key, r):
+        if r is None:
+            return '{} not known'.format(key)
+        if r[1] - r[0] < 1e-6:
+            return '{} no (the jaws touch first)'.format(key)
+        return '{} {:g}-{:g}'.format(key, *(round(v * 10, 1) for v in r))
+    return '\n'.join('{}: {}'.format(name, 'not known, a jaw isn\'t measured yet (see Check)' if got is None
+                                     else ', '.join(one(k, r) for k, r in sorted(got.items())) or 'no range typed')
+                     for name, got in rows)
+
+
+def range_text(rng):
+    """One clamping range (cm) for a dialog: '0 to 31.5 mm'."""
+    return '{:g} to {:g} mm'.format(*(round(v * 10, 1) for v in rng))
+
+
 _RESERVED = {'CON', 'PRN', 'AUX', 'NUL'} | {'COM%d' % k for k in range(1, 10)} | {'LPT%d' % k for k in range(1, 10)}
 
 
@@ -461,3 +479,11 @@ def safe_file_name(name, fallback='QuickStack Job', limit=80):
     if not s or s.upper().split('.')[0] in _RESERVED:
         s = fallback if not s else '_' + s
     return s
+
+
+def without_ending(name, ending):
+    """A job's name without what Settings adds to job names: the part's own name, for the program comment."""
+    ending = ' '.join((ending or '').split())
+    if ending and name.lower().endswith(' ' + ending.lower()):
+        return name[:-len(ending)].rstrip()
+    return name

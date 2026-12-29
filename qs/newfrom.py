@@ -7,6 +7,7 @@ as a new job (no "same stack as last time", nothing kept from a previous build).
 import uuid
 
 from . import ops as qo
+from . import orient as om
 
 # Parent setup name -> template slot (same keys as the per-setup template choices).
 SETUP_KEYS = (('Prep', 'prep'), ('OP 1', 'op1'), ('OP2 Softjaws', 'softjaw')) + tuple(
@@ -21,21 +22,6 @@ CARRY = ('machine', 'machine_name', 'stack', 'stack_name', 'stack_prep', 'stock_
 
 PARENT_OPS = "Parent job's operations"
 
-PARENT = 'parent'      # saved template choice: use the parent job's operations
-
-
-def shop_templates(choices, saved=None):
-    """The template choices to remember for the next new job. "The parent job's operations" only means
-    something in the job made from that parent, so the shop's own choice stays for that setup."""
-    saved = saved or {}
-    out = {}
-    for key, val in (choices or {}).items():
-        if val == PARENT:
-            val = saved.get(key) if saved.get(key) != PARENT else ''
-        out[key] = val or ''
-    return out
-
-
 KEEP_ORIENTATION = "Keep the parent's"
 REPICK_ORIENTATION = 'Re-pick (mirrored or turned parts)'
 
@@ -48,6 +34,20 @@ def key_for(setup_name):
     """Slot for a parent setup, ignoring case, spaces and punctuation: 'OP1', 'op 1' and 'Op-1' are
     all OP 1 (users rename QuickStack's setups)."""
     return {_flat(n): k for n, k in SETUP_KEYS}.get(_flat(setup_name))
+
+
+def has_parent_ops(seed, slot):
+    """True when this setup may hold operations copied from the parent job: they need their picks
+    checked, so QuickStack never generates them. Seeds from before the count was saved: assume so."""
+    if not seed:
+        return False
+    return 'ops' not in seed or bool((seed['ops'] or {}).get(slot))
+
+
+def soft_jaw_settings(seed):
+    """The parent's Soft Jaws settings for the new job, without the gap its jaws were cut at: this
+    part's jaws aren't cut yet, and the gap would count as one this job was cut at."""
+    return {k: v for k, v in ((seed or {}).get('softjaw') or {}).items() if k != 'opening_cm'}
 
 
 def build_seed(parent_job, parent_name, keep_orientation, repick, seed_id=None, ops=None):
@@ -71,6 +71,24 @@ def build_seed(parent_job, parent_name, keep_orientation, repick, seed_id=None, 
                 seed['dv_pct'] = pct
         except (TypeError, ValueError, IndexError, ZeroDivisionError):
             pass
+    return seed
+
+
+def start_seed(stack=None, machine=None, stock_cm=None, seed_id=None):
+    """The seed for a job another add-in starts (fusion_api): the stack picked there and the size of
+    the stock on hand, (X, Y, Z) in cm as it sits in OP 1. None when it picked neither. There is no
+    parent, so nothing else is set and Orient starts the rest as for any new job."""
+    if stack is None and stock_cm is None:
+        return None
+    seed = {'id': seed_id or uuid.uuid4().hex[:12], 'ops': {}, 'repick': {}}
+    if stack is not None:
+        seed.update(machine=stack['machine'], machine_name=(machine or {}).get('name'),
+                    stack=stack['id'], stack_name=stack['name'])
+    if stock_cm is not None:
+        size = [float(v) for v in stock_cm]
+        if len(size) != 3 or not all(0 < v < float('inf') for v in size):
+            raise ValueError('The stock needs three sizes above zero: X, Y and Z.')
+        seed['stock_spec'] = {'mode': om.MODE_FIX_BOX, 'values': dict(zip(om.FIXED_KEYS[om.MODE_FIX_BOX], size))}
     return seed
 
 
