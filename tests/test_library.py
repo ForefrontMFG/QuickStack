@@ -20,7 +20,7 @@ def build(path):
     lib.register('urn:vise', '125 vise', nm.VISE, VISE, jaw_interface='125 Lang')
     lib.register('urn:jaw', '125 serrated', nm.HARD_JAW, JAW, jaw_interface='125 lang')
     lib.register('urn:soft', '125 soft', nm.SOFT_JAW, ['FM_Bolt', 'FM_Grip'],
-                 jaw_interface='125 Lang', cut_opening_cm=2.54)
+                 jaw_interface='125 Lang')
     lib.register('urn:chuck', '3-jaw', nm.CHUCK, CHUCK, jaw_interface='Chuck 160', jaw_counts=[3, 6])
     lib.register('urn:cjaw', 'Chuck jaw', nm.HARD_JAW, ['FM_Bolt', 'FM_Grip'], jaw_interface='Chuck 160')
     lib.register('urn:fix', 'Pin fixture', nm.FIXTURE, ['FM_Mount', 'FM_ZP_52'])
@@ -180,6 +180,52 @@ class PlanTests(unittest.TestCase):
         b = vise_stack(fixture='urn:chuck', jaws={'urn': 'urn:cjaw', 'position': 'A', 'count': 6})
         p = plan.diff(plan.state_for(a), b)
         self.assertTrue(p.rebuild_jaws_for_count)
+
+
+class SharedSafety(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        self.path = os.path.join(tempfile.mkdtemp(), 'library.json')
+
+    def test_save_refuses_when_the_file_cant_be_read(self):
+        from unittest import mock
+        a = L.Library(self.path)
+        a.workholding['x'] = {'n': 1}
+        a.save()
+        b = L.Library(self.path)
+        a.workholding['theirs'] = {'n': 2}
+        a.save()
+        b.workholding['mine'] = {'n': 3}
+        with mock.patch.object(L, 'READ_WAIT', 0), mock.patch('builtins.open', side_effect=PermissionError):
+            self.assertRaises(L.LibraryError, b.save)
+        self.assertEqual(sorted(L.Library(self.path).workholding), ['theirs', 'x'])
+        b.save()                                                    # readable again: both are kept
+        self.assertEqual(sorted(L.Library(self.path).workholding), ['mine', 'theirs', 'x'])
+
+    def test_first_join_keeps_the_shared_version(self):
+        ours = {'workholding': {'v': 'old', 'same': 1, 'only here': 1}}
+        theirs = {'workholding': {'v': 'new', 'same': 1, 'only there': 1}}
+        base, differ = L.first_join_base(ours, theirs)
+        merged, clashes = L.merge_tables(base, ours, theirs)
+        self.assertEqual(merged['workholding'], {'v': 'new', 'same': 1, 'only here': 1, 'only there': 1})
+        self.assertEqual((differ, clashes), (['workholding/v'], []))
+
+
+class StackSignature(unittest.TestCase):
+    ST = {'id': 's', 'name': 'A', 'machine': 'm', 'notes': '', 'fixture': 'v', 'mount': '',
+          'plate': {'urn': 'p', 'position': 'Left', 'pattern': '96', 'rotation': 0},
+          'jaws': {'urn': 'j', 'position': 'A', 'reversed': False}, 'offsets': {'x_cm': 0.0}}
+
+    def test_name_and_empty_values_dont_count(self):
+        same = dict(self.ST, name='B', notes='n', adapter=None, riser=None, offsets={'x_cm': 0, 'y_cm': 0.0})
+        self.assertEqual(L.stack_signature(self.ST), L.stack_signature(same))
+
+    def test_layout_edits_count(self):
+        one = L.stack_signature(self.ST)
+        for edit in ({'plate': dict(self.ST['plate'], rotation=90)}, {'plate': dict(self.ST['plate'], position='Right')},
+                     {'jaws': dict(self.ST['jaws'], reversed=True)}, {'offsets': {'x_cm': 0.1}}, {'riser': {'urn': 'r'}}):
+            self.assertNotEqual(one, L.stack_signature(dict(self.ST, **edit)), edit)
+        self.assertNotEqual(one, L.stack_signature(self.ST, {'centering': False}))
 
 
 if __name__ == '__main__':

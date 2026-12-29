@@ -157,6 +157,9 @@ def box_corners(lo, hi):
 
 # ---------------------------------------------------------------- stock
 
+CLAMP_DEFAULT = 0.508      # .200", for machines saved before they had the number
+
+
 class StockRule(object):
     """How a machine sizes raw stock around an oriented part (all cm).
 
@@ -166,23 +169,26 @@ class StockRule(object):
     round_to: stock sizes are rounded up to this increment (0 = no rounding). In X/Y the
               rounding extra is split evenly; in Z it goes to the bottom so the top facing
               depth stays what you asked for.
+    clamp   : how much stock flat jaws hold at the bottom, for jaws that aren't measured. It doesn't
+              change the size, only the warning (clamp_warning). 0 = don't warn.
     """
 
-    def __init__(self, xy=0.0, top=0.0, bottom=0.0, round_to=0.0):
-        for name, v in (('xy', xy), ('top', top), ('bottom', bottom), ('round_to', round_to)):
+    def __init__(self, xy=0.0, top=0.0, bottom=0.0, round_to=0.0, clamp=CLAMP_DEFAULT):
+        for name, v in (('xy', xy), ('top', top), ('bottom', bottom), ('round_to', round_to),
+                        ('clamp', clamp)):
             if v < 0:
                 raise ValueError('Stock {} cannot be negative.'.format(name))
-        self.xy, self.top, self.bottom, self.round_to = xy, top, bottom, round_to
+        self.xy, self.top, self.bottom, self.round_to, self.clamp = xy, top, bottom, round_to, clamp
 
     def to_dict(self):
         return {'xy_cm': self.xy, 'top_cm': self.top, 'bottom_cm': self.bottom,
-                'round_cm': self.round_to}
+                'round_cm': self.round_to, 'clamp_cm': self.clamp}
 
     @classmethod
     def from_dict(cls, d):
         d = d or {}
         return cls(d.get('xy_cm', 0.0), d.get('top_cm', 0.0), d.get('bottom_cm', 0.0),
-                   d.get('round_cm', 0.0))
+                   d.get('round_cm', 0.0), d.get('clamp_cm', CLAMP_DEFAULT))
 
 
 def _round_up(value, step):
@@ -413,3 +419,29 @@ def plan_solid(part_lo, part_hi, solid_lo, solid_hi):
     origin = ((solid_lo[0] + solid_hi[0]) / 2.0, (solid_lo[1] + solid_hi[1]) / 2.0, solid_lo[2])
     offset = tuple(part_lo[i] - origin[i] for i in range(3))
     return StockShape(size, offset, solid_hi[2] - part_hi[2], part_lo[2] - solid_lo[2], 'solid')
+
+
+# ---------------------------------------------------------------- clamp stock
+
+def clamp_warning(under, grip, mode, axis, fmt, clear=0.0):
+    """Flat jaws hold the bottom `grip` cm of the stock. A warning when less than that is under the
+    part (the part is then down between the jaws, where the tool would hit them), or None.
+    clear: room wanted between the part and the top of the jaws; warns when there's less than that too.
+    mode, axis: how the stock is sized, for what to change (Orient's own labels). fmt: cm -> text."""
+    if grip <= 0 or under >= grip + clear - 1e-4:
+        return None
+    if mode == MODE_SOLID:
+        fix = 'Use a stock body with more under the part, or jaws that grip less.'
+    elif mode == MODE_FIX_BOX:
+        fix = 'Make Stock Z bigger or Top smaller.'
+    elif mode == MODE_FIX_CYL:
+        fix = 'Make Diameter bigger.' if axis == AXIS_X else 'Make Length bigger or Top smaller.'
+    elif mode == MODE_REL_CYL and axis == AXIS_X:
+        fix = 'Make Radial bigger.'
+    else:
+        fix = 'Make Bottom bigger.'
+    if under >= grip - 1e-4:
+        return ('Only {} between the part and the OP 1 jaws. Settings asks for at least {}. {} '
+                'You can still Build.'.format(fmt(max(0.0, under - grip)), fmt(clear), fix))
+    return ('Only {} of stock under the part, but the jaws grip {}: the tool could hit the jaws. {} '
+            'You can still Build.'.format(fmt(max(0.0, under)), fmt(grip), fix))

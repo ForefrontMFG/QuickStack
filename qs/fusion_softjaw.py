@@ -51,6 +51,14 @@ def _job(design):
         return {}
 
 
+def _widths(design):
+    """{setup key: jaw opening (cm)} where Orient or Soft Jaws last put each later stack."""
+    try:
+        return json.loads(design.attributes.itemByName(ATTR, 'extra_widths').value)
+    except Exception:
+        return {}
+
+
 def _held(design, key='op2'):
     a = design.attributes.itemByName(ATTR, 'held_frames')
     try:
@@ -121,23 +129,84 @@ def _section_into(sk, body, z):
     return out
 
 
-def _main_face_z(bodies, s):
-    """World Z of the part's main resting face for OP 2: the largest flat face whose outward
-    normal points into the jaws (s = +1 for world +Z, -1 for -Z). None if there is no such face."""
-    best, z = 0.0, None
-    for b in bodies:
+def _copies(bodies):
+    """Temporary copies of the bodies, in the job's coordinates."""
+    tbm = adsk.fusion.TemporaryBRepManager.get()
+    return [tbm.copy(b) for b in bodies]
+
+
+def _change_heights(copies):
+    """World Z of everywhere the part's shape can change: its corners, and the middle of curved
+    faces that are widest there (a cylinder on its side, a ball, a ring)."""
+    S = adsk.core.SurfaceTypes
+    zs = set()
+    for b in copies:
+        zs.update(round(v.geometry.z, 5) for v in b.vertices)
         for f in b.faces:
-            try:
-                if f.geometry.surfaceType != adsk.core.SurfaceTypes.PlaneSurfaceType:
-                    continue
-                ok, n = f.evaluator.getNormalAtPoint(f.pointOnFace)
-                if n.z * s < 0.999:
-                    continue
-                if f.area > best:
-                    best, z = f.area, f.pointOnFace.z
-            except Exception:
-                pass
-    return z
+            g = f.geometry
+            if g.surfaceType in (S.SphereSurfaceType, S.TorusSurfaceType) or (
+                    g.surfaceType == S.CylinderSurfaceType and abs(g.axis.z) < 0.999):
+                zs.add(round(g.origin.z, 5))
+    return sorted(zs)
+
+
+def _exposed(face, copies, heights, s):
+    """The share of a flat face with no part deeper into the jaws (s) below it. What the part covers
+    is cut away under the face, so it can't rest there."""
+    z = face.pointOnFace.z
+    ends = [z] + sorted((h for h in heights if s * (h - z) > 1e-3), key=lambda h: s * h)
+    mids = [(p + q) / 2.0 for p, q in zip(ends, ends[1:])]
+    if not mids:
+        return 1.0
+    ev, box, n = face.evaluator, face.evaluator.parametricRange(), 12
+    pts = []
+    for i in range(n):
+        for j in range(n):
+            q = adsk.core.Point2D.create(box.minPoint.x + (box.maxPoint.x - box.minPoint.x) * (i + 0.5) / n,
+                                         box.minPoint.y + (box.maxPoint.y - box.minPoint.y) * (j + 0.5) / n)
+            if ev.isParameterOnFace(q):
+                pts.append(ev.getPointAtParameter(q)[1])
+    pts = pts or [face.pointOnFace]
+    within = adsk.fusion.PointContainment.PointInsidePointContainment
+    covered = sum(1 for p in pts if any(
+        b.pointContainment(adsk.core.Point3D.create(p.x, p.y, m)) == within for m in mids for b in copies))
+    return 1.0 - covered / float(len(pts))
+
+
+def _main_face_z(bodies, s):
+    """World Z of the part's main resting face for OP 2: the flat face with the most area that points
+    into the jaws (s = +1 for world +Z, -1 for -Z) and isn't above a deeper piece of the part.
+    None if there is no such face."""
+    copies = _copies(bodies)
+    faces = []
+    for b in copies:
+        for f in b.faces:
+            if f.geometry.surfaceType != adsk.core.SurfaceTypes.PlaneSurfaceType:
+                continue
+            ok, n = f.evaluator.getNormalAtPoint(f.pointOnFace)
+            if n.z * s >= 0.999:
+                faces.append(f)
+    heights = _change_heights(copies)
+    return SJ.resting_face([(f.area, f.pointOnFace.z) for f in faces],
+                           lambda k: _exposed(faces[k], copies, heights, s))
+
+
+def _width_across(design, held):
+    """The part's size across the OP 2 jaws (the hold's Y), or None without a part."""
+    x, y = ([held[r][c] for r in range(3)] for c in (0, 1))
+    mm = adsk.core.Application.get().measureManager
+    ends = []
+    for b in _part_bodies(design):
+        try:
+            box = mm.getOrientedBoundingBox(b, adsk.core.Vector3D.create(*y), adsk.core.Vector3D.create(*x))
+            c, half = box.centerPoint, box.length / 2.0
+        except Exception:                             # as _z_range: the plain box instead
+            lo, hi = b.boundingBox.minPoint, b.boundingBox.maxPoint
+            c = adsk.core.Point3D.create((lo.x + hi.x) / 2.0, (lo.y + hi.y) / 2.0, (lo.z + hi.z) / 2.0)
+            half = (abs(y[0]) * (hi.x - lo.x) + abs(y[1]) * (hi.y - lo.y) + abs(y[2]) * (hi.z - lo.z)) / 2.0
+        mid = c.x * y[0] + c.y * y[1] + c.z * y[2]
+        ends += [mid - half, mid + half]
+    return max(ends) - min(ends) if ends else None
 
 
 def _measured_held(design, held):
@@ -175,10 +244,10 @@ def _segments(curves):
             ok, b = ev.getPointAtParameter(p1)
             ok, ta = ev.getFirstDerivative(p0)
             ok, tb = ev.getFirstDerivative(p1)
-            pts = []
-            for k in range(9):
-                ok, q = ev.getPointAtParameter(p0 + (p1 - p0) * k / 8.0)
-                pts.append((q.x, q.y))
+            # Curves need close points: outlines are compared with each other (SJ.covers).
+            n = 8 if c.geometry.objectType.endswith('Line3D') else 48
+            ok, qs = ev.getPointsAtParameters([p0 + (p1 - p0) * k / float(n) for k in range(n + 1)])
+            pts = [(q.x, q.y) for q in qs]
         except Exception:
             continue
         segs.append(((a.x, a.y), (b.x, b.y), (ta.x, ta.y), (tb.x, tb.y), pts))
@@ -219,6 +288,25 @@ def _loops(segs):
 _inside = SJ.inside
 
 
+def _outer(polys):
+    """Indexes of the loops not inside any other loop (the pocket follows those; holes are filled)."""
+    return [i for i, poly in enumerate(polys)
+            if not any(j != i and _inside(poly[0], polys[j]) for j in range(len(polys)))]
+
+
+def _outlines(copies, z):
+    """The part's outer outlines at world Z, as point lists. Nothing is drawn in the job."""
+    tbm = adsk.fusion.TemporaryBRepManager.get()
+    plane = adsk.core.Plane.create(adsk.core.Point3D.create(0, 0, z), adsk.core.Vector3D.create(0, 0, 1))
+    edges = []
+    for b in copies:
+        wire = tbm.planeIntersection(b, plane)
+        if wire is not None:
+            edges.extend(wire.edges)
+    polys = [poly for _, poly in _loops(_segments(edges))]
+    return [polys[i] for i in _outer(polys)]
+
+
 # ------------------------------------------------------------------ the cut
 
 def cut_jaws(design, jaw_bodies, held, depth, rest, tool_d, slices=3, fillet_r=0.0254, corner_cl=0.0254,
@@ -254,9 +342,16 @@ def cut_jaws(design, jaw_bodies, held, depth, rest, tool_d, slices=3, fillet_r=0
         z_main = tip
     d_main, d_tip = sgn * (z_main - jaw_top), sgn * (tip - jaw_top)
     try:
-        plan = SJ.levels(d_main, d_tip, slices)
+        copies = _copies(bodies)
+        plan = SJ.levels(d_main, d_tip, slices, changes=[sgn * (z - jaw_top) for z in _change_heights(copies)])
     except ValueError as ex:
         raise RuntimeError(str(ex))
+    looked = len(plan)
+    # On parallels every section is cut right through, whatever its floor.
+    keep = SJ.needed([(_outlines(copies, jaw_top + sgn * d), f if rest == REST_FLOOR else 0.0) for d, f in plan])
+    plan = [plan[i] for i in keep]
+    trail.step('soft jaws: part looked at in {} heights, cutting the outline at {} deep'.format(
+        looked, ', '.join('{:.4f}'.format(d) for d, _ in plan)))
     boss = d_tip - d_main > 1e-4
     notes_band = 'Pocket {} deep to the part\'s resting face{}.'.format(
         _L(design, d_main), '; boss pocket {} deeper (+.010" clearance)'.format(_L(design, d_tip - d_main))
@@ -305,9 +400,7 @@ def cut_jaws(design, jaw_bodies, held, depth, rest, tool_d, slices=3, fillet_r=0
             continue
         loops = _loops(_segments(curves))
         polys = [poly for _, poly in loops]
-        # Outer loops = not inside any other loop (the pocket follows those; holes are filled).
-        outer = [i for i, poly in enumerate(polys)
-                 if not any(j != i and _inside(poly[0], polys[j]) for j in range(len(polys)))]
+        outer = _outer(polys)
         holes = [i for i in range(len(polys)) if i not in outer]
         circles = []
         for i in outer:
@@ -616,6 +709,8 @@ class _Controller(object):
         self.jaw = self.lib.item(self.stack['jaws']['urn']) if self.stack and self.stack.get('jaws') else None
         self.held = _held(self.design) if self.design else None
         self.saved = job.get('softjaw') or {}
+        # Orient's Jaw gap; older jobs: the gap last cut at, then where Orient put the jaws.
+        self.gap = job.get('op2_gap') or self.saved.get('opening_cm') or _widths(self.design).get('op2') or 2.54
 
     def problem(self):
         if self.design is None:
@@ -651,8 +746,12 @@ class _Controller(object):
         V('tool', 'Corner relief end mill', self.saved.get('tool_cm', 0.15875))
         V('corner_cl', 'Relief clearance past part corners', self.saved.get('corner_cl_cm', 0.0254))
         V('fillet', 'Fillet where reliefs meet walls', self.saved.get('fillet_cm', 0.0254))
-        V('opening', 'Jaw gap when cutting', self.saved.get('opening_cm', self.jaw.get('cut_opening_cm') or 2.54))
-        i.addIntegerSpinnerCommandInput('slices', 'Sections through the depth', 1, 9, 1, self.saved.get('slices', 3))
+        V('opening', 'Jaw gap when cutting', self.gap).tooltip = (
+            'How far apart the jaws sit when the pocket is cut. Starts at Orient Part\'s Jaw gap; a change here is '
+            'saved there too.')
+        i.addIntegerSpinnerCommandInput('slices', 'Sections through the depth', 1, 9, 1, self.saved.get('slices', 3)).tooltip = (
+            'QuickStack always looks at the part wherever its shape changes. This adds evenly spaced looks in '
+            'between, for a part with curved sides.')
         i.addTextBoxCommandInput('info', '', 'Stack: {} · jaws: {}. Zero clearance; reliefs only at the '
                                              'part\'s sharp corners.'.format(self.stack['name'], self.jaw['name']), 2, True)
         self.cmd.setDialogInitialSize(400, 300)
@@ -663,6 +762,17 @@ class _Controller(object):
         depth, tool = i.itemById('depth').value, i.itemById('tool').value
         opening, slices = i.itemById('opening').value, i.itemById('slices').value
         rest = i.itemById('rest').selectedItem.name
+        um = self.design.unitsManager
+        err, gap_warning = 'Enter a jaw gap bigger than 0.', None
+        if opening > 0:
+            range_note = self.lib.range_note(self.stack)
+            err, gap_warning = SJ.check_gap(opening, _width_across(self.design, self.held),
+                                            self.lib.clamp_range(self.stack), auto=False,
+                                            unsure=range_note is not None,
+                                            fmt=lambda cm: um.formatInternalValue(cm, um.defaultLengthUnits, True))
+        if err:
+            _ui().messageBox('Nothing was cut. ' + err[0].upper() + err[1:], 'QuickStack Soft Jaws')
+            return
         trail.start('Soft Jaws')
         held = _measured_held(self.design, self.held)
         from . import fusion_setup
@@ -670,15 +780,26 @@ class _Controller(object):
         # Preferred: move the OP 2 stack that's already there and re-cut the same jaw bodies, so
         # OP 2 (and OP2 Softjaws) keep pointing at bodies that exist. Rebuilding it left OP 2
         # pointing at deleted jaws, which Fusion can't recover from.
-        moved = None
+        moved, failed = None, False
         if fusion_stack.jaws_are_copies(self.design, 'op2'):
             try:
                 moved = fusion_stack.reposition_stack(self.design, self.lib, self.stack, opening, depth,
                                                       key='op2', held=held)
             except Exception as ex:
+                failed = True
                 trail.step('soft jaws: moving the stack failed ({}), rebuilding'.format(ex))
         else:
             trail.step('soft jaws: jaws are not separate copies (older job), rebuilding the OP 2 stack')
+        if moved is None:
+            # It has to be built again: check its fixtures BEFORE the old stack is taken out.
+            problem = fusion_stack.stack_problem(self.lib, self.stack)
+            if problem:
+                _ui().messageBox('The soft jaws were not cut: the OP 2 stack "{}" has to be placed again, and it '
+                                 'can\'t be right now. The old one was not taken out.\n\n{}{}'.format(
+                                     self.stack['name'], problem,
+                                     '\n\nQuickStack tried to move the old one first, so press Undo (Ctrl/Cmd+Z) '
+                                     'to be sure it is back in place.' if failed else ''), 'QuickStack Soft Jaws')
+                return
         self.rebuilt = moved is None
         self.retired_old = False
         if self.rebuilt:
@@ -725,11 +846,18 @@ class _Controller(object):
                                                     fillet, corner_cl, blank=blank)
         replaced = any(n.startswith(_REPLACED) for n in notes)
         notes = [n for n in notes if not n.startswith(_REPLACED)]
+        if gap_warning:
+            notes.append(gap_warning)
+            if range_note:
+                notes.append(range_note)
 
         job = _job(self.design)
         job['softjaw'] = {'depth_cm': depth, 'rest': rest, 'tool_cm': tool, 'opening_cm': opening,
                           'fillet_cm': fillet, 'corner_cl_cm': corner_cl,
                           'slices': slices}
+        # Orient must see the gap the jaws are really at, or its next run would move them off their cut.
+        job['op2_gap'], job['op2_gap_set'] = opening, True
+        self.design.attributes.add(ATTR, 'extra_widths', json.dumps(dict(_widths(self.design), op2=opening)))
         self.design.attributes.add(ATTR, 'job', json.dumps(job))
         if fusion_setup.has_setups(adsk.core.Application.get()) and self.rebuilt:
             # New stack (the old one is hidden): OP 2 gets it as its fixtures after this closes.
@@ -745,6 +873,10 @@ class _Controller(object):
         except Exception as ex:
             notes.append('OP2 Softjaws setup not made: {}'.format(ex))
         try:
+            notes += fusion_setup.name_programs(self.design, 'softjaw')
+        except Exception as ex:
+            notes.append('Program number not filled in: {}'.format(ex))
+        try:
             from .fusion_job import _save
             try:
                 from .fusion_job import _hide_rigging
@@ -752,7 +884,9 @@ class _Controller(object):
             except Exception:
                 pass
             trail.step('soft jaws: saving')
-            _save(self.design, 'QuickStack: soft jaws')
+            where = _save(self.design, 'QuickStack: soft jaws')
+            if 'NOT SAVED' in where or 'refused' in where:
+                notes.append(where.strip())
         except Exception as ex:
             notes.append('The job was NOT saved: {}. Save it yourself.'.format(ex))
         trail.step('soft jaws: done')
@@ -780,8 +914,10 @@ class _Created(adsk.core.CommandCreatedEventHandler):
 
             class Execute(adsk.core.CommandEventHandler):
                 def notify(self, a):
+                    from . import fusion_setup
                     try:
-                        ctl.execute()
+                        with fusion_setup.executing():
+                            ctl.execute()
                     except Exception:
                         _ui().messageBox('Soft Jaws failed:\n' + traceback.format_exc(), 'QuickStack')
 

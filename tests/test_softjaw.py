@@ -73,16 +73,93 @@ class DogBoneAndLevelTests(unittest.TestCase):
 
     def test_levels_flat_bottom(self):
         lv = S.levels(1.0, 1.0, 3)
-        self.assertEqual(len(lv), 3)
+        self.assertEqual(len(lv), 5)                 # just inside both ends, and three between
         self.assertTrue(all(f == 1.0 for _, f in lv))
         self.assertTrue(all(0 < d < 1.0 for d, _ in lv))
 
     def test_levels_with_boss(self):
-        lv = S.levels(1.0, 1.5, 2, clearance=0.02)
-        self.assertEqual([f for _, f in lv], [1.0, 1.0, 1.25, 1.52])
-        self.assertTrue(all(1.0 < d < 1.5 for d, _ in lv[2:]))
+        lv = [(d, f) for d, f in S.levels(1.0, 1.5, 2, clearance=0.02) if d > 1.0]
+        # Each outline goes down to where the next one takes over; clearance under the tip.
+        self.assertEqual([round(f, 6) for _, f in lv], [1.125, 1.375, 1.499, 1.52])
+        self.assertTrue(all(d < 1.5 for d, _ in lv))
         with self.assertRaises(ValueError):
             S.levels(0.0, 0.5, 2)
+
+    def test_levels_boss_step_has_clearance(self):
+        lv = S.levels(1.0, 2.0, 1, clearance=0.02, changes=[1.2])
+        self.assertAlmostEqual(dict(lv)[1.2 - S.EDGE], 1.22)
+        self.assertAlmostEqual(lv[-1][1], 2.02)
+
+
+def rect(x0, y0, x1, y1):
+    return [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+
+
+class ShapeChangeTests(unittest.TestCase):
+    """The user's sample part, "Quickstack softjaw test" (inches in the file, cm here): held 1.000"
+    deep, a .738 x .319 neck down to .750" and a 1.700 x .700 flange below it."""
+    NECK = [(x * 2.54, y * 2.54) for x, y in rect(.112, -.115, .85, .203)]
+    FLANGE = [(x * 2.54, y * 2.54) for x, y in rect(-.85, -.35, .85, .35)]
+
+    def plan(self, slices, flange_at=0.75):
+        lv = S.levels(2.54, 2.54, slices, changes=[-1.905, 2.54 * flange_at, 2.54])
+        out = [([self.FLANGE if d > 2.54 * flange_at else self.NECK], f) for d, f in lv]
+        return lv, out, S.needed(out)
+
+    def test_flange_is_found_with_one_section(self):
+        lv, secs, keep = self.plan(1)
+        self.assertEqual([secs[i] for i in keep], [([self.FLANGE], 2.54)])     # one clean pocket
+
+    def test_thin_flange_is_found(self):
+        for slices in (1, 3, 9):
+            lv, secs, keep = self.plan(slices, flange_at=0.99)
+            self.assertEqual([secs[i][0] for i in keep], [[self.FLANGE]])
+
+    def test_sloped_wall_seen_at_both_ends(self):
+        lv = S.levels(2.0, 2.0, 1, changes=[0.5, 1.5])
+        got = [round(d, 6) for d, _ in lv]
+        self.assertEqual(got, [0.001, 0.499, 0.501, 1.0, 1.499, 1.501, 1.999])
+
+    def test_changes_close_together(self):
+        lv = S.levels(1.0, 1.0, 1, changes=[0.5, 0.5001, 0.9999])
+        self.assertEqual([round(d, 6) for d, _ in lv], [0.001, 0.499, 0.501, 0.999])
+
+    def test_both_kept_when_each_sticks_out(self):
+        self.assertEqual(S.needed([([rect(0, 0, 4, 1)], 1.0), ([rect(1, -1, 2, 2)], 1.0)]), [0, 1])
+
+    def test_small_deep_boss_keeps_the_wide_outline(self):
+        wide, boss = [rect(0, 0, 4, 4)], [rect(1, 1, 2, 2)]
+        self.assertEqual(S.needed([(wide, 1.0), (boss, 1.5)]), [0, 1])
+        self.assertEqual(S.needed([(boss, 1.0), (wide, 1.5)]), [1])            # the deep one takes it all
+
+    def test_two_feet(self):
+        feet = [rect(0, 0, 1, 1), rect(3, 0, 4, 1)]
+        self.assertEqual(S.needed([(feet, 1.0), ([rect(0, 0, 4, 1)], 1.0)]), [1])
+        self.assertEqual(S.needed([(feet, 1.0), ([rect(0, 0, 2, 1)], 1.0)]), [0, 1])
+
+    def test_narrow_notch_is_not_covered(self):
+        # A notch between the points of the other outline: only its own points show it.
+        notched = [(0, 0), (4, 0), (4, 2), (2.1, 2), (2.1, 1), (1.9, 1), (1.9, 2), (0, 2)]
+        self.assertFalse(S.covers(notched, rect(0, 0, 4, 2)))
+        self.assertTrue(S.covers(rect(0, 0, 4, 2), notched))
+
+    def test_section_without_outline_is_kept(self):
+        self.assertEqual(S.needed([([], 1.0), ([rect(0, 0, 1, 1)], 1.0)]), [0, 1])
+
+
+class RestingFaceTests(unittest.TestCase):
+    def test_covered_underside_is_not_it(self):
+        faces = [(1.19, 0.0), (1.02, 1.0)]                       # the underside is bigger but covered
+        self.assertEqual(S.resting_face(faces, lambda k: (0.0, 1.0)[k]), 1.0)
+
+    def test_plate_with_a_boss(self):
+        self.assertEqual(S.resting_face([(0.2, 1.0), (5.0, 0.0)], lambda k: 1.0), 0.0)
+
+    def test_only_asks_while_it_matters(self):
+        asked = []
+        S.resting_face([(0.1, 1.0), (5.0, 0.0), (0.2, 2.0)], lambda k: asked.append(k) or 1.0)
+        self.assertEqual(asked, [1])
+        self.assertIsNone(S.resting_face([], None))
 
 
 class DetailTests(unittest.TestCase):
@@ -196,3 +273,75 @@ class CurvedAndConcaveTests(unittest.TestCase):
     def test_concave_l_reliefs_only_on_convex_corners(self):
         L = [(0, 0), (3, 0), (3, 1), (1, 1), (1, 3), (0, 3)]
         self.assertEqual(len(S.reliefs(S.chain(lines(L)), self.R)), 5)
+
+
+class JawGapTests(unittest.TestCase):
+    KSC3_A, KSC3_B = (0.8, 4.76), (4.74, 8.7)        # KSC3 125 jaw positions A and B
+
+    def test_auto_is_about_half_the_part(self):
+        self.assertAlmostEqual(S.auto_gap(2.413, self.KSC3_A), 1.143)       # .95 in part -> .45 in
+        self.assertAlmostEqual(S.auto_gap(5.0, self.KSC3_A, step=0.1), 2.5)
+
+    def test_auto_follows_the_jaw_position(self):
+        self.assertAlmostEqual(S.auto_gap(7.62, self.KSC3_A), 3.81)         # 3 in part
+        self.assertAlmostEqual(S.auto_gap(7.62, self.KSC3_B), 4.84)         # B can't close to 1.5 in
+        self.assertAlmostEqual(S.auto_gap(12.0, self.KSC3_A), 4.66)         # A can't open to half
+
+    def test_auto_narrow_part_and_no_range(self):
+        self.assertAlmostEqual(S.auto_gap(1.3, self.KSC3_A), 0.8)           # keeps all the jaw it can
+        self.assertAlmostEqual(S.auto_gap(2.413), 1.143)
+        self.assertGreater(S.auto_gap(0.2), 0.0)
+
+    def test_auto_always_passes_the_check_when_a_gap_exists(self):
+        for clamp in (self.KSC3_A, self.KSC3_B, None):
+            for k in range(1, 200):
+                w = k * 0.0833
+                if clamp and w <= clamp[0] + 1e-6:
+                    continue
+                self.assertIsNone(S.check_gap(S.auto_gap(w, clamp), w, clamp)[0], (w, clamp))
+
+    def test_check(self):
+        self.assertEqual(S.check_gap(1.143, 2.413, self.KSC3_A), (None, None))
+        self.assertIn('8.0 mm to 47.6 mm', S.check_gap(0.1, 2.413, self.KSC3_A)[0])
+        self.assertIn('as wide as the part', S.check_gap(2.54, 2.413, self.KSC3_A)[0])
+        self.assertIn('only close to 47.4 mm', S.check_gap(4.8, 2.413, self.KSC3_B)[0])
+        err, warn = S.check_gap(2.2, 2.413, self.KSC3_A)
+        self.assertIsNone(err)
+        self.assertIn('under each side', warn)
+        self.assertIsNotNone(S.check_gap(0.1, None, self.KSC3_A)[0])        # Soft Jaws: range only
+
+    def test_check_only_offers_0_where_0_works(self):
+        for gap, width in ((0.1, 2.413), (2.54, 2.413)):
+            self.assertIn('0 to let QuickStack pick it', S.check_gap(gap, width, self.KSC3_A)[0])
+            err = S.check_gap(gap, width, self.KSC3_A, auto=False)[0]
+            self.assertNotIn('QuickStack', err)
+            self.assertTrue(err.endswith(('in that range.', 'smaller gap.')), err)
+
+    def test_a_range_that_may_be_wrong_only_warns(self):
+        """KSC3 soft jaws cut at 5 mm, not measured yet: they still have the hard jaw's 8.3 to 78."""
+        hard = (0.83, 7.8)
+        self.assertIsNotNone(S.check_gap(0.5, 2.413, hard)[0])
+        err, warn = S.check_gap(0.5, 2.413, hard, unsure=True)
+        self.assertIsNone(err)
+        self.assertIn('5.0 mm is outside the vise\'s clamping range (8.3 mm to 78.0 mm)', warn)
+        self.assertEqual(S.check_gap(1.143, 2.413, hard, unsure=True), (None, None))
+        self.assertIn('as wide as', S.check_gap(2.5, 2.413, hard, unsure=True)[0])    # wrong on any vise
+        err, warn = S.check_gap(0.5, 0.8, hard, unsure=True)
+        self.assertIsNone(err)
+        self.assertIn('outside', warn)
+        self.assertIn('under each side', warn)
+
+    def test_auto_gap_on_a_part_the_doubtful_range_rules_out(self):
+        gap = S.auto_gap(0.8, (0.83, 7.8), unsure=True)
+        self.assertLess(gap, 0.8)
+        self.assertIsNone(S.check_gap(gap, 0.8, (0.83, 7.8), unsure=True)[0])
+        self.assertAlmostEqual(S.auto_gap(2.413, (0.83, 7.8), unsure=True), S.auto_gap(2.413, (0.83, 7.8)))
+
+    def test_start_gap(self):
+        self.assertEqual(S.start_gap({'op2_gap': 1.5, 'op2_gap_set': True}, 'op2', True), 1.5)
+        self.assertIsNone(S.start_gap({'op2_gap': 1.5, 'op2_gap_set': False}, 'op2', True))
+        old = {'softjaw': {'opening_cm': 2.0}}                              # cut before Orient had the gap
+        self.assertEqual(S.start_gap(old, 'op2', True), 2.0)
+        self.assertIsNone(S.start_gap(old, 'op3', True))
+        self.assertIsNone(S.start_gap(old, 'op2', False))                   # New From Job
+        self.assertIsNone(S.start_gap(None, 'op2', True))

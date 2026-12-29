@@ -9,6 +9,9 @@ Setup parameter names and choice values are looked up by keyword from the choice
 reports, and anything that can't be set is returned as a note instead of failing the job.
 """
 
+import contextlib
+import threading
+
 import adsk.core
 import adsk.fusion
 import adsk.cam
@@ -16,7 +19,7 @@ import adsk.cam
 from . import trail
 from . import names as nm
 from . import ops as qo
-from .library import (WCS_PALLET, WCS_STOCK_TOP, WCS_STOCK_BOTTOM, WCS_MODEL_BOTTOM, OP2_WCS_DEFAULT,
+from .library import (WCS_MODEL_TOP, WCS_PALLET, WCS_STOCK_TOP, WCS_STOCK_BOTTOM, WCS_MODEL_BOTTOM, OP2_WCS_DEFAULT,
                       OP1_OFFSET, OP2_OFFSET_DEFAULT, offset_label)
 
 
@@ -570,10 +573,11 @@ def _work_offset(setup, n, notes):
 
 def _place_wcs(setup, choice, groups, flip, notes, design, root=None, axes=None, part=None):
     """A new setup's WCS and Part Attach Point. Attach point: where the stack sits on the machine.
-    WCS by choice: Pallet Top Center (there too), Stock Top / Bottom Center (OP 1), or Model Bottom
-    Center (OP 2, flip True: the face sitting down on the jaws). With a stack, the WCS axes are
-    always its plate's. Pallet with no stack plate falls back to Stock Top Center on OP 1 and Model
-    Bottom Center on OP 2. axes: (x, z) in the job for a later op whose part sits on a side
+    WCS by choice: Table Top Center (there too) or Model Top Center (the part's side toward the
+    spindle in that op); or one that jobs and settings from before 0.45 can still have: Stock Top /
+    Bottom Center (OP 1), Model Bottom Center (OP 2: the side down on the jaws). flip: OP 2 and
+    later. With a stack, the WCS axes are always its plate's. Table Top with no stack plate falls
+    back to Model Top Center. axes: (x, z) in the job for a later op whose part sits on a side
     (not the plain flip), used when there's no stack plate. A stack or part that isn't square to
     the job (a picked angled face) takes its WCS axes from its own faces (part: the Part
     occurrence, for that case)."""
@@ -582,19 +586,18 @@ def _place_wcs(setup, choice, groups, flip, notes, design, root=None, axes=None,
         _remember_pallet(design, setup.name, _attach_at(setup, jo, notes), ATTACH_ATTR)
     if choice == WCS_PALLET:
         if jo is None:
-            notes.append('WCS: no stack plate found for Pallet Top Center; {} used.'.format(
-                'Model Bottom Center' if flip else 'Stock Top Center'))
+            notes.append('WCS: no stack plate found for Table Top Center; Model Top Center used.')
         elif _wcs_at(setup, jo, notes):
             _remember_pallet(design, setup.name, True)
             return
     _remember_pallet(design, setup.name, False)
     _remember_pallet(design, setup.name, False, AXES_ATTR)
-    origin = 'model' if flip else 'stock'
-    side = 'bottom' if (flip or choice == WCS_STOCK_BOTTOM) else 'top'
+    origin = 'stock' if choice in (WCS_STOCK_TOP, WCS_STOCK_BOTTOM) and not flip else 'model'
+    side = 'bottom' if choice in (WCS_MODEL_BOTTOM, WCS_STOCK_BOTTOM) else 'top'
     # Axes: the stack plate's, so the stack sits the right way round on the machine (an OP 2
     # stack is turned over left over right: X reversed). No stack: the job's axes, flipped left
     # over right for OP 2. The box point is picked after the axes, so it's in the WCS's own frame:
-    # OP 2's 'bottom' is the face sitting down on the jaws.
+    # OP 2's 'top' is the side toward the spindle, 'bottom' the side down on the jaws.
     if jo is not None and _orient_to(setup, jo, notes, design.rootComponent if design else None, groups):
         _remember_pallet(design, setup.name, True, AXES_ATTR)
     elif flip and axes is not None and _orient_axes(setup, axes[0], axes[1], notes, root,
@@ -815,7 +818,9 @@ def _repoint_wcs(setup, groups, notes):
         keep = box.expression if box is not None else None
         if _orient_to(setup, jo, notes, design.rootComponent, groups) and keep:
             try:
-                setup.parameters.itemByName('wcs_origin_boxPoint').expression = keep   # same side, new axes
+                box = setup.parameters.itemByName('wcs_origin_boxPoint')
+                if box.expression != keep:
+                    box.expression = keep                          # same side, new axes
             except Exception as ex:
                 notes.append('WCS box point not put back after the stack change: {}'.format(ex))
 
@@ -1036,29 +1041,43 @@ def _job_template(cam, setup, key, notes):
             return
         url = ft.job_choices(active_design()).get(key)
         if url and url != ft.PARENT and ft.apply(cam, setup, url, False, notes):
-            # Not generated from QuickStack: generating from the API crashed Fusion on OP2 Softjaws
-            # and is untested here. One click for the user.
-            notes.append('Template toolpaths added to {}: right-click it > Generate.'.format(setup.name))
+            # Never generated inside the command (that crashed Fusion on OP2 Softjaws). With
+            # Settings > Defaults > Toolpaths on Yes, they're generated after the dialog closes.
+            gen = ft.generate_on()
+            notes.append(ft.added_note(setup.name, gen))
+            if gen:
+                ft.queue_generate(setup.name)
     except Exception as ex:
         notes.append('Template not applied: {}'.format(ex))
 
 
+def _missing_toolpaths(setup, design, key, notes):
+    """A setup that was already there: generate the toolpaths that never were (after the dialog
+    closes, if Settings says so). Generated ones are left alone."""
+    try:
+        from . import fusion_templates as ft
+        notes.extend(ft.queue_missing(setup, design, key))
+    except Exception as ex:
+        notes.append('Toolpaths not checked: {}'.format(ex))
+
+
 def later_op(n, fixtures=None, machine_url=None, soft=False, kept=False, wcs=OP2_WCS_DEFAULT,
-             offset=None, offset_changed=False, axes=None, wcs_changed=False):
+             offset=None, offset_changed=False, axes=None, wcs_changed=False, turned=False):
     """What build_setups needs for OP n (n >= 2). axes: (x, z) of the part's pose in the job when
     it sits on a side rather than the plain flip (None for the flip). wcs_changed / offset_changed:
-    Orient's choice differs from the one saved with the job, so an existing setup gets it again."""
+    Orient's choice differs from the one saved with the job, so an existing setup gets it again.
+    turned: the kept stack sits turned another way in the job than before."""
     return {'n': n, 'key': qo.key(n), 'name': qo.name(n), 'fixtures': fixtures, 'machine_url': machine_url,
             'soft': soft, 'kept': kept, 'wcs': wcs,
             'offset': offset if offset is not None else qo.default_offset(n),
-            'offset_changed': offset_changed, 'axes': axes, 'wcs_changed': wcs_changed}
+            'offset_changed': offset_changed, 'axes': axes, 'wcs_changed': wcs_changed, 'turned': turned}
 
 
 def build_setups(app, part, stock, fixtures, dovetail, machine_url='', prep_fixtures=None,
-                 prep_machine_url=None, op1_kept=False, prep_kept=False, op1_wcs=WCS_STOCK_TOP,
+                 prep_machine_url=None, op1_kept=False, prep_kept=False, op1_wcs=WCS_MODEL_TOP,
                  later=(), op_count=None):
     """Create or update Prep (dovetail jobs), OP 1, and OP 2 .. OP n (`later`, from later_op).
-    Returns {name: notes}. op1_wcs: the machine's OP 1 WCS choice; each later op has the job's
+    Returns {name: notes}. op1_wcs: the OP 1 WCS choice (defaults.op1_wcs); each later op has the job's
     WCS choice (library.WCS_*). Work offsets: OP 1 is G54; a later op gets its offset when it's
     made or when Orient's choice changed, and so does its WCS. Setups past op_count are left alone (they may have
     toolpaths), with a note."""
@@ -1147,6 +1166,8 @@ def build_setups(app, part, stock, fixtures, dovetail, machine_url='', prep_fixt
     _assign_machine(op1, machine, notes)
     if op1_new:
         _job_template(cam, op1, 'op1', notes)
+    else:
+        _missing_toolpaths(op1, design, 'op1', notes)
     out[OP1_NAME] = notes
 
     # OP 2 and later: the part held on one of its sides. Stock = what the op before leaves.
@@ -1179,6 +1200,9 @@ def build_setups(app, part, stock, fixtures, dovetail, machine_url='', prep_fixt
                 _fixtures(setup, op['fixtures'], notes)
             elif op['kept']:
                 trail.step('setups: {} fixtures kept (stack unchanged)'.format(name))
+                if op.get('turned') and not op['wcs_changed']:
+                    # The WCS axes are the plate's: they turn with it (only ones QuickStack set).
+                    _repoint_wcs(setup, op['fixtures'], notes)
             else:
                 # Always give the setup its new stack: Fusion often keeps the old fixture list when
                 # asked to clear it (the log shows "left after release: 5"), and a setup left
@@ -1190,6 +1214,8 @@ def build_setups(app, part, stock, fixtures, dovetail, machine_url='', prep_fixt
         _assign_machine(setup, _mach(op['machine_url']) if op['machine_url'] else machine, notes)
         if new:
             _job_template(cam, setup, key, notes)
+        else:
+            _missing_toolpaths(setup, design, key, notes)
         out[name] = notes
     if op_count is not None:
         for n in range(op_count + 1, qo.MAX_OPS + 1):
@@ -1208,7 +1234,16 @@ _pending = []
 _attach_handlers = []
 _IN_COMMAND = [True]
 _calls = []
-_RETRIES = [0]
+_last = []          # run after _calls and the fixtures (toolpath generation)
+# Fusion can still call the command open for a while after it closed (or its message is still
+# showing). Trying a few times and giving up left the work here until some later run, maybe in
+# another job. So the event is fired again every AGAIN_SECONDS until nothing is queued.
+AGAIN, AGAIN_SECONDS = 'again', 1.0
+DESIGN_WS, CAM_WS = 'FusionSolidEnvironment', 'CAMEnvironment'
+_timer = [None]
+_in_execute = [False]   # Orient Part / Soft Jaws is building (its message may be showing)
+_running = [False]      # the queued work is being done (one of its messages may be showing)
+_job_names = {}         # document token -> its name, for the message about a job you left
 
 
 def has_setups(app):
@@ -1219,14 +1254,86 @@ def has_setups(app):
         return False
 
 
+def _queued():
+    return bool(_pending or _calls or _last)
+
+
+def _fire(info=''):
+    try:
+        adsk.core.Application.get().fireCustomEvent(ATTACH_EVENT, info)
+    except Exception:
+        pass
+
+
+def _wake():
+    """Start the queued work once the command has closed, and keep asking until it's done."""
+    _fire()
+    _ask_again()
+
+
+def _ask_again():
+    if _timer[0] is None and _queued():
+        _timer[0] = threading.Timer(AGAIN_SECONDS, _tick)
+        _timer[0].daemon = True
+        _timer[0].start()
+
+
+def _tick():
+    # On the timer's own thread: firing the event is the only Fusion call allowed here.
+    _timer[0] = None
+    if _queued():
+        _fire(AGAIN)
+        _ask_again()
+
+
+@contextlib.contextmanager
+def executing():
+    """Around a command's execute: queued work must not start while its message is showing. In a job
+    with setups something is always queued, because that work starts with _refresh_cam."""
+    _in_execute[0] = True
+    try:
+        yield
+    finally:
+        _in_execute[0] = False
+        if not _queued() and has_setups(adsk.core.Application.get()):
+            queue_call(lambda: None)
+
+
+def _refresh_cam(app):
+    """Make Manufacture see where the part, stock and stacks are now. It works on its own copy of the
+    job, and pieces moved by an add-in while Manufacture is open don't reach that copy: toolpaths were
+    then calculated where the part used to be (or failed, "Model is empty") and old ones still showed
+    as good. Going into Manufacture from another workspace updates it."""
+    if not has_setups(app):
+        return
+    spaces = app.userInterface.workspaces
+    was = app.userInterface.activeWorkspace.id
+    trail.step('setups: refreshing Manufacture (from {})'.format(was))
+    order = [DESIGN_WS, CAM_WS] if was == CAM_WS else [CAM_WS, was]
+    try:
+        for ws_id in order:
+            spaces.itemById(ws_id).activate()
+            for _ in range(20):
+                adsk.doEvents()
+    except Exception as ex:
+        trail.step('setups: refresh failed ({})'.format(ex))
+        app.userInterface.messageBox('QuickStack could not refresh Manufacture, so toolpaths may be calculated '
+                                     'where the part used to be. Switch to Design, back to Manufacture, then '
+                                     'generate all toolpaths again.', 'QuickStack')
+
+
 def queue_call(fn):
     """Run fn() after the current command has closed (outside it, changes to existing setups
     behave like a normal edit)."""
     _calls.append((fn, _doc_token()))
-    try:
-        adsk.core.Application.get().fireCustomEvent(ATTACH_EVENT, '')
-    except Exception:
-        pass
+    _wake()
+
+
+def queue_last(fn):
+    """Run fn() after the current command has closed, once the other queued calls and fixture
+    attachments are done (so toolpaths are generated with the setups complete)."""
+    _last.append((fn, _doc_token()))
+    _wake()
 
 
 def queue_fixtures(setup_name, key):
@@ -1245,17 +1352,16 @@ def queue_fixtures(setup_name, key):
     if item not in _pending:
         _pending.append(item)
     trail.step('setups: {} fixtures will be attached after the command closes'.format(setup_name))
-    try:
-        adsk.core.Application.get().fireCustomEvent(ATTACH_EVENT, '')
-    except Exception:
-        pass
+    _wake()
 
 
 def _doc_token():
     """Which document queued work belongs to (it must not run against another one)."""
     try:
         doc = adsk.core.Application.get().activeDocument
-        return doc.creationId if hasattr(doc, 'creationId') else doc.name
+        token = doc.creationId if hasattr(doc, 'creationId') else doc.name
+        _job_names[token] = doc.name
+        return token
     except Exception:
         return None
 
@@ -1274,39 +1380,46 @@ def _wait_idle(tries=300):
         adsk.doEvents()
 
 
+def _busy(app):
+    """Is a command open?"""
+    try:
+        return app.userInterface.activeCommand != 'SelectCommand'
+    except Exception:
+        return False
+
+
 class _Attach(adsk.core.CustomEventHandler):
     def notify(self, args):
-        if not _pending and not _calls:
-            return
-        _wait_idle()
-        app = adsk.core.Application.get()
+        if not _queued() or _in_execute[0] or _running[0]:
+            return                  # still queued work is asked for again (_tick)
+        _running[0] = True
         try:
-            busy = app.userInterface.activeCommand != 'SelectCommand'
-        except Exception:
-            busy = False
-        if busy:
-            # Still inside a command: try again rather than change setups in it (a few times only).
-            _RETRIES[0] += 1
-            if _RETRIES[0] <= 20:
-                try:
-                    app.fireCustomEvent(ATTACH_EVENT, '')
-                except Exception:
-                    pass
-                return
-            app.userInterface.messageBox('QuickStack is waiting to update the setups, but a dialog is '
-                                         'still open. Close it; the update runs the next time you run '
-                                         'Orient Part or Soft Jaws.', 'QuickStack')
-            _RETRIES[0] = 0
-            return
-        _RETRIES[0] = 0
+            self._run(args is not None and args.additionalInfo == AGAIN)
+        finally:
+            _running[0] = False
+
+    def _run(self, again):
+        app = adsk.core.Application.get()
+        # Asked again, a dialog may be open that the user is working in: leave it alone.
+        if not (again and _busy(app)):
+            _wait_idle()
+        if _busy(app):
+            return                  # never change setups inside a command: _tick asks again
         here = _doc_token()
-        skipped = [c for c in _calls if c[1] != here] + [p for p in _pending if p[2] != here]
+        if here is None:
+            return                  # Fusion can't say which document is showing: ask again
+        skipped = [c[1] for c in _calls + _last if c[1] != here] + [p[2] for p in _pending if p[2] != here]
         _calls[:] = [c for c in _calls if c[1] == here]
+        _last[:] = [c for c in _last if c[1] == here]
         _pending[:] = [p for p in _pending if p[2] == here]
         if skipped:
-            app.userInterface.messageBox('You switched to another document before QuickStack finished '
-                                         'updating the job\'s setups. Open the job and run Orient Part '
-                                         '(or Soft Jaws) again.', 'QuickStack')
+            names = sorted({'"{}"'.format(_job_names[t]) if _job_names.get(t) else 'another job' for t in skipped})
+            app.userInterface.messageBox('QuickStack did not finish the setups in {}: another document was '
+                                         'showing by then. Open that job and run Orient Part (or Soft Jaws) '
+                                         'again.'.format(' and '.join(names)), 'QuickStack')
+            if not _queued():
+                return
+        _refresh_cam(app)
         while _calls:
             fn, _ = _calls.pop(0)
             _IN_COMMAND[0] = False
@@ -1318,8 +1431,20 @@ class _Attach(adsk.core.CustomEventHandler):
                                              + traceback.format_exc(), 'QuickStack')
             finally:
                 _IN_COMMAND[0] = True
-        if not _pending:
-            return
+        if _pending:
+            self._attach(app)
+        if _pending or _calls:
+            return                  # a call queued more work: the next event does it, then the last calls
+        while _last:
+            fn, _ = _last.pop(0)
+            try:
+                fn()
+            except Exception:
+                import traceback
+                app.userInterface.messageBox('QuickStack failed after the dialog closed:\n'
+                                             + traceback.format_exc(), 'QuickStack')
+
+    def _attach(self, app):
         problems = []
         try:
             from . import fusion_stack
@@ -1334,14 +1459,21 @@ class _Attach(adsk.core.CustomEventHandler):
                     continue
                 trail.step('setups: attaching fixtures to {} (after the command)'.format(name))
                 notes = []
-                _fixtures(setup, occs, notes)
-                _repoint_wcs(setup, occs, notes)
+                try:
+                    _fixtures(setup, occs, notes)
+                    _repoint_wcs(setup, occs, notes)
+                except Exception as ex:            # the other setups still get theirs
+                    clear_api_error(cam)
+                    trail.step('setups: {} fixtures failed ({})'.format(name, ex))
+                    notes.append('Fixtures not attached: {}'.format(ex))
                 problems += ['{}: {}'.format(name, n) for n in notes]
             trail.step('setups: fixtures attached')
             from .fusion_job import _save
             _save(design, 'QuickStack: fixtures attached')
         except Exception as ex:
-            problems.append(str(ex))
+            clear_api_error()
+            problems += ['{}: Fixtures not attached.'.format(p[0]) for p in _pending] + [str(ex)]
+            _pending[:] = []                       # no event is coming for these, and _last waits for them
         if problems:
             app.userInterface.messageBox('Fixtures not attached to every setup. Pick them in the setup '
                                          '(Fixture tab) if needed:\n\n' + '\n'.join(problems), 'QuickStack')
@@ -1364,14 +1496,63 @@ def stop():
         adsk.core.Application.get().unregisterCustomEvent(ATTACH_EVENT)
     except Exception:
         pass
+    for queue in (_pending, _calls, _last):
+        queue.clear()                             # so the timer stops asking
+    if _timer[0] is not None:
+        _timer[0].cancel()
+        _timer[0] = None
     _attach_handlers.clear()
+
+
+def name_programs(design, only=None):
+    """Fill in each setup's program number and comment from the work order and part name (workorder.py).
+    only: one slot ('softjaw'). Returns notes."""
+    import json
+    from . import workorder as W
+    from .fusion_job import _job_name
+    from .newfrom import key_for
+    cam = _cam_product(design.parentDocument)
+    wo = design.attributes.itemByName('QuickStack', 'work_order')
+    done = design.attributes.itemByName('QuickStack', 'programs')
+    try:
+        last = json.loads(done.value)
+    except (AttributeError, ValueError):
+        last = {}
+    part, notes, numbers = _job_name(design), [], []
+    for setup in (cam.setups if cam else []):
+        slot = key_for(setup.name)
+        if slot not in W.PROGRAM_DIGIT or (only and slot != only):
+            continue
+        was = last.get(slot) or [None, None]
+        want = [W.program_number(wo.value if wo else '', slot), W.program_comment(part, slot)]
+        for k, (param, untouched) in enumerate((('job_programName', W.FUSION_NUMBERS), ('job_programComment', ('',)))):
+            try:
+                p = setup.parameters.itemByName(param)
+                new = W.fill_in(str(p.value.value), want[k], was[k], untouched)
+                if new is not None:
+                    p.value.value = new
+                    if str(p.value.value) != new:
+                        raise RuntimeError('Fusion kept ' + repr(p.value.value))
+                    was[k] = new
+                if k == 0:
+                    numbers.append(str(p.value.value))
+            except Exception as ex:
+                clear_api_error(cam)
+                trail.step('setups: {} {} not set ({})'.format(setup.name, param, ex))
+                notes.append('{}: program {} not filled in. Type it in the setup, Post Process tab.'.format(
+                    setup.name, 'comment' if k else 'number'))
+        last[slot] = was
+    design.attributes.add('QuickStack', 'programs', json.dumps(last))
+    warn = W.number_warning(numbers)
+    return notes + ([warn] if warn else [])
 
 
 def build_softjaw_setup(design):
     """Create the OP2 Softjaws setup (after OP 2 in the list) for cutting the jaws: model = the
     cut soft jaws, stock = their box, WCS = model box top center, fixtures = the rest of the
     OP 2 stack, machine = OP 2's, toolpaths from the template picked in New Job. An existing
-    one is left exactly as it is. Returns notes."""
+    one is left as it is, except that toolpaths it never had are generated (not while an old OP 2
+    stack is still in the job: the setup may be on its jaws). Returns notes."""
     from . import fusion_stack, fusion_templates as ft
     from .fusion_register import load_config
     app = adsk.core.Application.get()
@@ -1379,8 +1560,18 @@ def build_softjaw_setup(design):
     cam = _cam(app)
     if cam is None:
         return ['OP2 Softjaws: could not open Manufacture.']
-    if find_setup(cam, ft.SOFTJAW_SETUP) is not None:
-        return ['OP2 Softjaws setup kept (same jaw bodies, re-cut): regenerate its toolpaths.']
+    kept = find_setup(cam, ft.SOFTJAW_SETUP)
+    if kept is not None:
+        if fusion_stack.has_retired(design, 'op2'):
+            # Its model may still be the old, hidden jaws: toolpaths on those look fine and are wrong.
+            return ['OP2 Softjaws setup kept, no toolpaths generated: an old OP 2 stack is still in this job '
+                    '("Workholding Op2 (old N)", hidden). Check that the setup\'s model is the new jaws, re-pick '
+                    'it if not, then right-click OP2 Softjaws > Generate.']
+        missing = []
+        _missing_toolpaths(kept, design, 'softjaw', missing)
+        if missing and not ft.has_toolpaths(kept):
+            return ['OP2 Softjaws setup kept (same jaw bodies, re-cut).'] + missing
+        return ['OP2 Softjaws setup kept (same jaw bodies, re-cut): regenerate its toolpaths.'] + missing
     group = fusion_stack._group(design, create=False, key='op2')
     if group is None:
         return ['OP2 Softjaws: no OP 2 stack in this job.']
@@ -1423,9 +1614,12 @@ def build_softjaw_setup(design):
     if url == ft.PARENT:
         url = None
     if url:
-        # Not generated here: generating this setup's toolpaths from QuickStack has crashed
-        # Fusion twice. One click for the user (right-click the setup > Generate).
+        # Not generated here: generating this setup's toolpaths inside Soft Jaws has crashed
+        # Fusion twice. With Settings > Defaults > Toolpaths on Yes, after the dialog closes.
         if ft.apply(cam, setup, url, False, notes):
-            notes.append('Toolpaths added but not generated: right-click OP2 Softjaws > Generate.')
+            gen = ft.generate_on()
+            notes.append(ft.added_note(ft.SOFTJAW_SETUP, gen))
+            if gen:
+                ft.queue_generate(ft.SOFTJAW_SETUP)
     trail.step('softjaw setup: done')
     return notes

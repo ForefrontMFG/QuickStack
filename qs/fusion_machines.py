@@ -8,9 +8,10 @@ import adsk.core
 import adsk.fusion
 
 from . import names as nm
-from .library import Library, LibraryError, WCS_LABELS, WCS_STOCK_TOP, OP1_WCS, machine_wcs
+from . import defaults as qd
+from .library import Library, LibraryError, OP1_WCS_OLD, OP2_WCS_OLD, WCS_LABELS, wcs_choices
 from .orient import StockRule
-from .fusion_register import library_path, open_library
+from .fusion_register import library_path, load_config, open_library
 
 MACHINE_CMD = 'QuickStack_Machine'
 STACK_CMD = 'QuickStack_Stack'
@@ -186,9 +187,15 @@ class MachineController(object):
         st = i.addGroupCommandInput('stock', 'Stock sizing for new jobs')
         c = st.children
         for key, label in (('xy', 'Per side X/Y'), ('top', 'Top (OP 1 facing)'),
-                           ('bottom', 'Bottom (under part)'), ('round', 'Round stock up to')):
+                           ('bottom', 'Bottom (under part)'), ('round', 'Round stock up to'),
+                           ('clamp', 'Jaws grip (for jaws not measured)')):
             _label_above(c, key, label)
             _wide(c.addValueInput(key, '', self.units, adsk.core.ValueInput.createByReal(0.0)))
+        c.itemById('clamp').tooltip = (
+            'How much of the bottom of the stock flat jaws hold. Orient Part warns when there is less than '
+            'this under the part, because the tool could then hit the jaws.\n'
+            'Used only for jaws that weren\'t measured when they were registered; measured jaws use their '
+            'own. It doesn\'t change the stock size. 0 = no warning for those jaws.')
         _label_above(i, 'fusion_machine', 'Fusion machine')
         fm = _wide(i.addDropDownCommandInput('fusion_machine', '', adsk.core.DropDownStyles.TextListDropDownStyle))
         fm.tooltip = 'The machine from your Fusion machine library. Assigned to Prep, OP 1 and OP 2.'
@@ -197,12 +204,16 @@ class MachineController(object):
             self.fusion_machines = fusion_machinelib.list_machines()
         except Exception:
             self.fusion_machines = []
-        _label_above(i, 'wcs_op1', 'OP 1 WCS (where new OP 1 setups put X0 Y0 Z0)')
-        dd = _wide(i.addDropDownCommandInput('wcs_op1', '', adsk.core.DropDownStyles.TextListDropDownStyle))
-        _fill(dd, [WCS_LABELS[k] for k in OP1_WCS])
-        dd.tooltip = ('Stock Top Center / Stock Bottom Center: the stock box. Pallet Top Center: the '
-                      'FM_PlateMount of the plate the stack sits on (adapter or zero-point plate), with '
-                      'its X, Y and Z. OP 2\'s WCS is picked for each job in Orient Part.')
+        for key, label, tip in (
+                ('op1', 'OP 1 WCS default', 'Where new OP 1 setups on this machine put X0 Y0 Z0.\n'),
+                ('op2', 'OP 2 WCS default', 'Where OP 2 and later start in Orient Part when their stack is on this '
+                                            'machine. You can change it there for one job.\n')):
+            _label_above(i, 'wcs_' + key, label)
+            dd = _wide(i.addDropDownCommandInput('wcs_' + key, '', adsk.core.DropDownStyles.TextListDropDownStyle))
+            dd.tooltip = tip + ('Table Top Center: where the stack\'s bottom plate sits on the machine.\n'
+                                'Model Top Center: the model box point, center of the part\'s side that faces '
+                                'the spindle.\n'
+                                'Setups that already exist are not changed.')
         _label_above(i, 'notes', 'Notes')
         _wide(i.addStringValueInput('notes', '', ''))
         _label_above(i, 'delete', 'Delete this machine')
@@ -221,7 +232,8 @@ class MachineController(object):
             i.itemById('plate_{}'.format(n)).value = p['urn'] in on
         rule = StockRule.from_dict(m.get('stock') if m else
                                   {'xy_cm': 0.127, 'top_cm': 0.0508, 'bottom_cm': 0.635, 'round_cm': 0.3175})
-        for key, val in (('xy', rule.xy), ('top', rule.top), ('bottom', rule.bottom), ('round', rule.round_to)):
+        for key, val in (('xy', rule.xy), ('top', rule.top), ('bottom', rule.bottom), ('round', rule.round_to),
+                         ('clamp', rule.clamp)):
             _length(i, key, val)
         labels = [NONE] + [lab for lab, url in self.fusion_machines]
         cur = next((lab for lab, url in self.fusion_machines if m and url == m.get('fusion_machine')), NONE)
@@ -232,7 +244,9 @@ class MachineController(object):
             labels.insert(1, KEEP_MACHINE)
             cur = KEEP_MACHINE
         _fill(i.itemById('fusion_machine'), labels, cur)
-        _fill(i.itemById('wcs_op1'), [WCS_LABELS[k] for k in OP1_WCS], WCS_LABELS[machine_wcs(m)])
+        cfg = load_config()
+        for key, now, old in (('op1', qd.op1_wcs(m, cfg), OP1_WCS_OLD), ('op2', qd.later_wcs(m, cfg), OP2_WCS_OLD)):
+            _fill(i.itemById('wcs_' + key), [WCS_LABELS[k] for k in wcs_choices(now, old)], WCS_LABELS[now])
         i.itemById('notes').value = m.get('notes', '') if m else ''
         i.itemById('delete').value = False
         i.itemById('delete').isVisible = m is not None
@@ -260,12 +274,12 @@ class MachineController(object):
             return
         plates = [p['urn'] for n, p in enumerate(self.plates) if i.itemById('plate_{}'.format(n)).value]
         rule = StockRule(i.itemById('xy').value, i.itemById('top').value,
-                         i.itemById('bottom').value, i.itemById('round').value)
-        by_label = {WCS_LABELS[k]: k for k in OP1_WCS}
-        wcs = {'op1': by_label.get(_sel(i, 'wcs_op1'), WCS_STOCK_TOP)}
+                         i.itemById('bottom').value, i.itemById('round').value, i.itemById('clamp').value)
+        by_label = {lab: k for k, lab in WCS_LABELS.items()}
         saved = self.lib.save_machine(i.itemById('name').value, plates, rule,
                                       self._fusion_machine_url(), i.itemById('notes').value,
-                                      machine_id=m['id'] if m else None, wcs=wcs)
+                                      machine_id=m['id'] if m else None,
+                                      wcs={k: by_label.get(_sel(i, 'wcs_' + k)) for k in ('op1', 'op2')})
         self.lib.save()
         _ui().messageBox('Saved machine "{}" with {} plate(s).'.format(saved['name'], len(plates)),
                          'QuickStack')
@@ -633,7 +647,13 @@ class StackController(object):
             errs.insert(0, 'No jaws fit {}: its jaw type is "{}". Jaws in the library: {}. Make the '
                            'text match in Register (on the vise or the jaws), then reopen Stack.'.format(
                                h['name'], h.get('jaw_interface') or 'blank', ', '.join(others) or 'none'))
-        box.text = '\n'.join('✖ ' + e for e in errs) if errs else '✔ Ready to save.'
+        lines = ['✖ ' + e for e in errs]
+        if not errs:
+            st = self._stack_dict()
+            r, note = self.lib.clamp_range(st), self.lib.range_note(st)
+            lines = ['✔ Ready to save.'] + (['These jaws clamp {}.'.format(nm.range_text(r))] if r else []) \
+                + (['⚠ ' + note] if note else [])
+        box.text = '\n'.join(lines)
         return errs
 
     def valid(self):
