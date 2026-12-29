@@ -20,8 +20,8 @@ NOTE = '_shop_note'                     # ditto: why the last copy is being used
 MISSING = '_shop_missing'               # ditto: no copy of the shop file at all, so its rules aren't known
 MARKS = (OWN, NOTE, MISSING)
 
-DEFAULT_KEYS = ('part_from', 'newfrom_part_from', 'face_is', 'setups', 'op2_offset', 'stock_mode', 'generate',
-                'op1_stack', 'op2_stack', 'prep_from', 'op1_template', 'op2_template', 'softjaw_template')
+DEFAULT_KEYS = ('part_from', 'newfrom_part_from', 'face_is', 'setups', 'op2_offset', 'stock_mode',
+                'op1_clear_cm', 'generate', 'op1_stack', 'op2_stack', 'prep_from', 'op1_template', 'op2_template', 'softjaw_template')
 
 
 def is_local_asset(url):
@@ -57,7 +57,7 @@ def clean(data):
     if not isinstance(data, dict) or not isinstance(data.get('defaults'), dict):
         raise ValueError('not a QuickStack shop settings file')
     out = {'defaults': {k: v for k, v in data['defaults'].items()
-                        if k in DEFAULT_KEYS and isinstance(v, (str, int)) and not is_local_asset(v)}}
+                        if k in DEFAULT_KEYS and isinstance(v, (str, int, float)) and not is_local_asset(v)}}
     posts = data.get('posts')
     out['posts'] = {k: v for k, v in posts.items() if isinstance(k, str) and isinstance(v, str) and v
                     and not is_local_asset(v)} if isinstance(posts, dict) else {}

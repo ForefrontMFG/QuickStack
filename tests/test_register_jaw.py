@@ -14,8 +14,9 @@ class Frame(object):
         return self.x if (r, c) == (0, 3) else float(r == c)
 
 
-def body(lo, hi, visible=True):
-    return types.SimpleNamespace(name='Body1', isSolid=True, isVisible=visible, lo=lo, hi=hi)
+def body(lo, hi, visible=True, corners=()):
+    vertices = [types.SimpleNamespace(geometry=types.SimpleNamespace(x=x, y=0.0, z=z)) for x, z in corners]
+    return types.SimpleNamespace(name='Body1', isSolid=True, isVisible=visible, lo=lo, hi=hi, vertices=vertices)
 
 
 class JawReach(FusionStandIn):
@@ -39,6 +40,16 @@ class JawReach(FusionStandIn):
         self.assertIsNone(problem)
         self.assertEqual((got['front'], got['back']), (3.0, 2.0))
         self.assertAlmostEqual(self.load('reach').touching(got, False), 2.0)        # touch at 20 mm
+
+    def test_how_far_up_the_stock_it_grips(self):
+        jaw = body(-2.0, 3.0, corners=[(-2.0, 0.8), (2.0, 0.8), (2.0, 0.0), (3.0, 0.0), (3.0, -4.0)])
+        got, _ = self.reach(jaw, body(-9.0, 9.0, visible=False, corners=[(2.0, 5.0)]))
+        self.assertEqual(got['heights'], {'FM_Grip': 0.8})                          # hidden body ignored
+
+    def test_nothing_above_the_grip(self):
+        got, problem = self.reach(body(-2.0, 2.0, corners=[(2.0, 0.0), (2.0, -4.0)]))
+        self.assertIsNone(problem)                                                  # its range still counts
+        self.assertNotIn('heights', got)
 
     def test_hidden_bodies_are_not_a_measured_jaw(self):
         got, problem = self.reach(body(-2.0, 3.0, visible=False))

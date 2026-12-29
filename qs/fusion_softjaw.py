@@ -129,23 +129,66 @@ def _section_into(sk, body, z):
     return out
 
 
-def _main_face_z(bodies, s):
-    """World Z of the part's main resting face for OP 2: the largest flat face whose outward
-    normal points into the jaws (s = +1 for world +Z, -1 for -Z). None if there is no such face."""
-    best, z = 0.0, None
-    for b in bodies:
+def _copies(bodies):
+    """Temporary copies of the bodies, in the job's coordinates."""
+    tbm = adsk.fusion.TemporaryBRepManager.get()
+    return [tbm.copy(b) for b in bodies]
+
+
+def _change_heights(copies):
+    """World Z of everywhere the part's shape can change: its corners, and the middle of curved
+    faces that are widest there (a cylinder on its side, a ball, a ring)."""
+    S = adsk.core.SurfaceTypes
+    zs = set()
+    for b in copies:
+        zs.update(round(v.geometry.z, 5) for v in b.vertices)
         for f in b.faces:
-            try:
-                if f.geometry.surfaceType != adsk.core.SurfaceTypes.PlaneSurfaceType:
-                    continue
-                ok, n = f.evaluator.getNormalAtPoint(f.pointOnFace)
-                if n.z * s < 0.999:
-                    continue
-                if f.area > best:
-                    best, z = f.area, f.pointOnFace.z
-            except Exception:
-                pass
-    return z
+            g = f.geometry
+            if g.surfaceType in (S.SphereSurfaceType, S.TorusSurfaceType) or (
+                    g.surfaceType == S.CylinderSurfaceType and abs(g.axis.z) < 0.999):
+                zs.add(round(g.origin.z, 5))
+    return sorted(zs)
+
+
+def _exposed(face, copies, heights, s):
+    """The share of a flat face with no part deeper into the jaws (s) below it. What the part covers
+    is cut away under the face, so it can't rest there."""
+    z = face.pointOnFace.z
+    ends = [z] + sorted((h for h in heights if s * (h - z) > 1e-3), key=lambda h: s * h)
+    mids = [(p + q) / 2.0 for p, q in zip(ends, ends[1:])]
+    if not mids:
+        return 1.0
+    ev, box, n = face.evaluator, face.evaluator.parametricRange(), 12
+    pts = []
+    for i in range(n):
+        for j in range(n):
+            q = adsk.core.Point2D.create(box.minPoint.x + (box.maxPoint.x - box.minPoint.x) * (i + 0.5) / n,
+                                         box.minPoint.y + (box.maxPoint.y - box.minPoint.y) * (j + 0.5) / n)
+            if ev.isParameterOnFace(q):
+                pts.append(ev.getPointAtParameter(q)[1])
+    pts = pts or [face.pointOnFace]
+    within = adsk.fusion.PointContainment.PointInsidePointContainment
+    covered = sum(1 for p in pts if any(
+        b.pointContainment(adsk.core.Point3D.create(p.x, p.y, m)) == within for m in mids for b in copies))
+    return 1.0 - covered / float(len(pts))
+
+
+def _main_face_z(bodies, s):
+    """World Z of the part's main resting face for OP 2: the flat face with the most area that points
+    into the jaws (s = +1 for world +Z, -1 for -Z) and isn't above a deeper piece of the part.
+    None if there is no such face."""
+    copies = _copies(bodies)
+    faces = []
+    for b in copies:
+        for f in b.faces:
+            if f.geometry.surfaceType != adsk.core.SurfaceTypes.PlaneSurfaceType:
+                continue
+            ok, n = f.evaluator.getNormalAtPoint(f.pointOnFace)
+            if n.z * s >= 0.999:
+                faces.append(f)
+    heights = _change_heights(copies)
+    return SJ.resting_face([(f.area, f.pointOnFace.z) for f in faces],
+                           lambda k: _exposed(faces[k], copies, heights, s))
 
 
 def _width_across(design, held):
@@ -201,10 +244,10 @@ def _segments(curves):
             ok, b = ev.getPointAtParameter(p1)
             ok, ta = ev.getFirstDerivative(p0)
             ok, tb = ev.getFirstDerivative(p1)
-            pts = []
-            for k in range(9):
-                ok, q = ev.getPointAtParameter(p0 + (p1 - p0) * k / 8.0)
-                pts.append((q.x, q.y))
+            # Curves need close points: outlines are compared with each other (SJ.covers).
+            n = 8 if c.geometry.objectType.endswith('Line3D') else 48
+            ok, qs = ev.getPointsAtParameters([p0 + (p1 - p0) * k / float(n) for k in range(n + 1)])
+            pts = [(q.x, q.y) for q in qs]
         except Exception:
             continue
         segs.append(((a.x, a.y), (b.x, b.y), (ta.x, ta.y), (tb.x, tb.y), pts))
@@ -245,6 +288,25 @@ def _loops(segs):
 _inside = SJ.inside
 
 
+def _outer(polys):
+    """Indexes of the loops not inside any other loop (the pocket follows those; holes are filled)."""
+    return [i for i, poly in enumerate(polys)
+            if not any(j != i and _inside(poly[0], polys[j]) for j in range(len(polys)))]
+
+
+def _outlines(copies, z):
+    """The part's outer outlines at world Z, as point lists. Nothing is drawn in the job."""
+    tbm = adsk.fusion.TemporaryBRepManager.get()
+    plane = adsk.core.Plane.create(adsk.core.Point3D.create(0, 0, z), adsk.core.Vector3D.create(0, 0, 1))
+    edges = []
+    for b in copies:
+        wire = tbm.planeIntersection(b, plane)
+        if wire is not None:
+            edges.extend(wire.edges)
+    polys = [poly for _, poly in _loops(_segments(edges))]
+    return [polys[i] for i in _outer(polys)]
+
+
 # ------------------------------------------------------------------ the cut
 
 def cut_jaws(design, jaw_bodies, held, depth, rest, tool_d, slices=3, fillet_r=0.0254, corner_cl=0.0254,
@@ -280,9 +342,16 @@ def cut_jaws(design, jaw_bodies, held, depth, rest, tool_d, slices=3, fillet_r=0
         z_main = tip
     d_main, d_tip = sgn * (z_main - jaw_top), sgn * (tip - jaw_top)
     try:
-        plan = SJ.levels(d_main, d_tip, slices)
+        copies = _copies(bodies)
+        plan = SJ.levels(d_main, d_tip, slices, changes=[sgn * (z - jaw_top) for z in _change_heights(copies)])
     except ValueError as ex:
         raise RuntimeError(str(ex))
+    looked = len(plan)
+    # On parallels every section is cut right through, whatever its floor.
+    keep = SJ.needed([(_outlines(copies, jaw_top + sgn * d), f if rest == REST_FLOOR else 0.0) for d, f in plan])
+    plan = [plan[i] for i in keep]
+    trail.step('soft jaws: part looked at in {} heights, cutting the outline at {} deep'.format(
+        looked, ', '.join('{:.4f}'.format(d) for d, _ in plan)))
     boss = d_tip - d_main > 1e-4
     notes_band = 'Pocket {} deep to the part\'s resting face{}.'.format(
         _L(design, d_main), '; boss pocket {} deeper (+.010" clearance)'.format(_L(design, d_tip - d_main))
@@ -331,9 +400,7 @@ def cut_jaws(design, jaw_bodies, held, depth, rest, tool_d, slices=3, fillet_r=0
             continue
         loops = _loops(_segments(curves))
         polys = [poly for _, poly in loops]
-        # Outer loops = not inside any other loop (the pocket follows those; holes are filled).
-        outer = [i for i, poly in enumerate(polys)
-                 if not any(j != i and _inside(poly[0], polys[j]) for j in range(len(polys)))]
+        outer = _outer(polys)
         holes = [i for i in range(len(polys)) if i not in outer]
         circles = []
         for i in outer:
@@ -682,7 +749,9 @@ class _Controller(object):
         V('opening', 'Jaw gap when cutting', self.gap).tooltip = (
             'How far apart the jaws sit when the pocket is cut. Starts at Orient Part\'s Jaw gap; a change here is '
             'saved there too.')
-        i.addIntegerSpinnerCommandInput('slices', 'Sections through the depth', 1, 9, 1, self.saved.get('slices', 3))
+        i.addIntegerSpinnerCommandInput('slices', 'Sections through the depth', 1, 9, 1, self.saved.get('slices', 3)).tooltip = (
+            'QuickStack always looks at the part wherever its shape changes. This adds evenly spaced looks in '
+            'between, for a part with curved sides.')
         i.addTextBoxCommandInput('info', '', 'Stack: {} · jaws: {}. Zero clearance; reliefs only at the '
                                              'part\'s sharp corners.'.format(self.stack['name'], self.jaw['name']), 2, True)
         self.cmd.setDialogInitialSize(400, 300)

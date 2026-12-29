@@ -219,7 +219,7 @@ def jaw_reach(design):
     x, y, o = ([b[r][c] for r in range(3)] for c in (0, 1, 3))
     along, across = adsk.core.Vector3D.create(*x), adsk.core.Vector3D.create(*y)
     mm = adsk.core.Application.get().measureManager
-    ends = []
+    ends, points = [], []
     for body in list(root.bRepBodies) + [q for occ in root.allOccurrences if occ.isLightBulbOn
                                          for q in occ.bRepBodies]:
         if not (body.isSolid and body.isVisible):
@@ -231,9 +231,10 @@ def jaw_reach(design):
             return None, 'Could not measure this jaw: Fusion can\'t measure its body "{}".'.format(body.name)
         mid = (c.x - o[0]) * x[0] + (c.y - o[1]) * x[1] + (c.z - o[2]) * x[2]
         ends += [mid - box.length / 2.0, mid + box.length / 2.0]
+        points += [(p.x, p.y, p.z) for p in (v.geometry for v in body.vertices)]
     if not ends:
         return None, 'Could not measure this jaw: its bodies are hidden. Show them, then click Register again.'
-    return RE.measure(frames, (min(ends), max(ends))), None
+    return RE.measure(frames, (min(ends), max(ends)), points), None
 
 
 # ------------------------------------------------------------------ command
@@ -403,6 +404,22 @@ def _kind(inputs):
     return next(k for k, lab in KIND_ITEMS if lab == label)
 
 
+def _flat_hard_jaw(inputs):
+    return _kind(inputs) == nm.HARD_JAW and _grip(inputs) is None
+
+
+def _heights_text(inputs, state):
+    """What was measured on a flat hard jaw, so a wrong pick in Rig shows here."""
+    high = ((state['reach'] or {}).get('heights') or {}) if _flat_hard_jaw(inputs) else {}
+    if not high:
+        return None
+    um = state['design'].unitsManager
+    labels = {nm.GRIP: '', nm.GRIP_REV: ' (reversed)'}
+    return 'Grips the bottom {} of the stock.'.format(', '.join(
+        um.formatInternalValue(cm, um.defaultLengthUnits, True) + labels.get(name, ' ({})'.format(name))
+        for name, cm in sorted(high.items())))
+
+
 def _rigged_jaws_on(design):
     """Rig's Jaws mount on choice saved on the design, or None (rigged before it existed)."""
     try:
@@ -479,6 +496,10 @@ def _problems(inputs, state):
             errs.append(str(ex))
     if kind in nm.JAWS and not state['reach']:
         warns.append(state['reach_problem'] + ' Until then its own clamping range can\'t be worked out.')
+    if _flat_hard_jaw(inputs) and state['reach'] and not state['reach'].get('heights'):
+        warns.append('Could not measure how far up the stock this jaw grips: nothing on the jaw goes up from '
+                     'FM_Grip. Check that FM_Grip is on the step the stock sits on. Until then Orient Part '
+                     'uses the machine\'s Jaws grip number.')
     loose = loose_occurrences(design)
     if loose:
         errs.append('Not grounded (would stay behind when the fixture moves): ' + ', '.join(loose))
@@ -508,6 +529,9 @@ def _refresh(inputs, state):
     lines = ['✖ ' + e for e in errs] + ['⚠ ' + w for w in warns]
     if not errs:
         lines.insert(0, '✔ Ready to {}.'.format('update' if state['existing'] else 'register'))
+    high = _heights_text(inputs, state)
+    if high:
+        lines.append(high)
     inputs.itemById('check').text = '\n'.join(lines)
     _fit_rows(inputs.itemById('check'), '\n'.join(lines))
 

@@ -21,7 +21,8 @@ class Defaults(unittest.TestCase):
                             'setups': 2,
                             'op2_offset': 4, 'stock_mode': om.MODE_FIX_CYL, 'generate': 'yes',
                             'milling_buttons': ['QuickStack_SoftJaws'], 'op1_stack': 's1', 'op2_stack': 's2',
-                            'prep_from': 'lib-url', 'op1_template': 'u1', 'op2_template': '', 'softjaw_template': 'last'}}
+                            'prep_from': 'lib-url', 'op1_template': 'u1', 'op2_template': '', 'softjaw_template': 'last',
+                            'op1_clear_cm': 0.0508}}
         self.assertEqual(D.get(cfg), cfg['defaults'])
 
     def test_new_from_job_part_from(self):
@@ -52,6 +53,13 @@ class Defaults(unittest.TestCase):
         self.assertTrue(D.generate({'defaults': {'generate': 'yes'}}))
         self.assertFalse(D.generate({'defaults': {'generate': False}}))   # unknown: built-in
         self.assertEqual([k for k, _ in D.GENERATE_LABELS], list(D.GENERATE))
+
+    def test_op1_jaw_clearance(self):
+        def got(v):
+            return D.get({'defaults': {'op1_clear_cm': v}})['op1_clear_cm']
+        self.assertEqual((got(0.0508), got(0)), (0.0508, 0.0))
+        for bad in (-1, 'x', True, None, float('nan')):
+            self.assertEqual(got(bad), 0.0)
 
     def test_milling_buttons(self):
         def got(v):

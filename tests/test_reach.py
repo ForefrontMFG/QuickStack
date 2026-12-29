@@ -43,6 +43,37 @@ class MeasureTests(unittest.TestCase):
         self.assertEqual(RE.touching(RE.measure(SOFT), False), 0.0)          # no bodies measured
 
 
+# Cross-section corners (x, z) of a stepped jaw like SERRATED: a rib 8 mm high between the two gripping faces,
+# its top edges broken 0.5 mm, and a step each side.
+RIB = [(x, 0.0, z) for x, z in ((2.848, 3.0), (2.496, 3.0), (2.496, 3.75), (2.446, 3.8),
+                                (1.37, 3.8), (1.32, 3.75), (1.32, 3.0), (-2.85, 3.0), (-2.85, 0.0), (2.848, 0.0))]
+
+
+class GripHeightTests(unittest.TestCase):
+    def height(self, points, turned=False, seat=nm.SEAT_STEP, frames=SERRATED):
+        return RE.grip_height(RE.measure(frames, points=points), turned, seat)
+
+    def test_each_way_round(self):
+        self.assertAlmostEqual(self.height(RIB), 0.8)
+        self.assertAlmostEqual(self.height(RIB, turned=True), 0.8)
+
+    def test_a_higher_step_further_back_does_not_count(self):
+        self.assertAlmostEqual(self.height(RIB + [(1.9, 0.0, 6.0)]), 0.8)       # 6 mm behind the face
+        self.assertAlmostEqual(self.height(RIB + [(2.8, 0.0, 6.0)]), 0.8)       # in front of it
+
+    def test_same_wherever_the_jaw_sits_in_its_file(self):
+        place = X.mul(X.trans((5.0, -2.0, 7.0)), X.rotz(90))
+        moved = {k: X.mul(place, f) for k, f in SERRATED.items()}
+        self.assertAlmostEqual(self.height([X.apply(place, p) for p in RIB], frames=moved), 0.8)
+
+    def test_not_measured(self):
+        blank = [(3.302, 0.0, 4.1402), (3.302, 0.0, 0.0), (-2.794, 0.0, 4.1402)]
+        self.assertIsNone(self.height(blank, frames=SOFT))                      # nothing above the grip
+        self.assertIsNone(self.height([]))
+        self.assertIsNone(self.height(RIB, seat=nm.SEAT_STEP2))
+        self.assertIsNone(RE.grip_height(None, False))
+
+
 class ClampRangeTests(unittest.TestCase):
     def setUp(self):
         self.lib = Library(os.path.join(tempfile.mkdtemp(), 'l.json'))
@@ -117,6 +148,31 @@ class ClampRangeTests(unittest.TestCase):
         self.assertIsNone(self.lib.range_note(self.stack('urn:hard')))
         self.jaw('urn:hard', 'Serrated', nm.HARD_JAW, SERRATED, measured=False)
         self.assertIn('Serrated and Soft are not measured yet', self.lib.range_note(self.stack('urn:soft')))
+
+    def test_clamp_stock_measured_or_the_machines_number(self):
+        st = self.stack('urn:hard')
+        self.assertEqual(self.lib.clamp_stock(st), (0.508, False))              # registered before heights
+        self.lib.register('urn:hard', 'Serrated', nm.HARD_JAW, list(SERRATED), jaw_interface='KSC3',
+                          reach=RE.measure(SERRATED, SERRATED_ENDS, RIB))
+        self.assertEqual(self.lib.clamp_stock(st), (0.8, True))
+        self.assertEqual(self.lib.clamp_stock(self.stack('urn:hard', rev=True)), (0.8, True))
+        self.assertEqual(self.rng('urn:hard'), (8, 47.6))                       # the range is as before
+        up, _ = self.lib.clamp_stock(dict(st, offsets={'z_cm': 0.3}))
+        self.assertAlmostEqual(up, 0.5)                                         # stock lifted 3 mm
+        self.assertEqual(self.lib.clamp_stock(dict(st, offsets={'z_cm': 2.0})), (0.0, True))
+
+    def test_clamp_stock_does_not_apply(self):
+        self.assertIsNone(self.lib.clamp_stock(None))
+        self.assertIsNone(self.lib.clamp_stock(dict(self.stack('urn:hard'), jaws=None)))
+        self.lib.register('urn:dt', 'Dovetail', nm.HARD_JAW, list(SERRATED), jaw_interface='KSC3',
+                          grip=dict(nm.DOVETAIL_5TH_AXIS))
+        self.assertIsNone(self.lib.clamp_stock(self.stack('urn:dt')))
+
+    def test_the_machines_number_is_kept(self):
+        m = self.lib.save_machine('Mill', stock={'clamp_cm': 0.3})
+        self.assertEqual(self.lib.clamp_stock(dict(self.stack('urn:hard'), machine=m['id'])), (0.3, False))
+        self.lib.rename_machine(m['id'], 'Mill 2')
+        self.assertEqual(self.lib.stock_rule(m['id']).clamp, 0.3)
 
     def test_no_note_with_one_jaw_or_no_range(self):
         self.vise(None)

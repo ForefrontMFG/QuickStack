@@ -336,7 +336,8 @@ class SavedInItsFolder(FusionStandIn):
         fj, fr = self.load('fusion_job'), self.load('fusion_register')
         cfg = {'local_jobs': local, 'local_folder': jobs, 'work_orders': True}
         self.put(mock.patch.object(fr, 'load_config', lambda: cfg))
-        have = {'work_order': '12345', 'source_name': 'Bracket'}
+        have = {'work_order': '12345', 'source_name': 'Bracket',
+                'save_folder_id': 'cloud-folder'}          # another add-in's choice: never beats staying local
         design = mock.MagicMock()
         design.attributes.itemByName.side_effect = \
             lambda g, n: types.SimpleNamespace(value=have[n]) if n in have else None
@@ -346,8 +347,9 @@ class SavedInItsFolder(FusionStandIn):
 
     def test_job_is_exported_into_the_work_order(self):
         jobs = tempfile.mkdtemp()
-        self.save(jobs)
+        _, design = self.save(jobs)
         self.assertTrue(os.path.isfile(os.path.join(jobs, '12345', 'Bracket.f3d')))
+        design.parentDocument.saveAs.assert_not_called()
 
     def test_cloud_job_gets_the_folder_too(self):
         jobs = tempfile.mkdtemp()

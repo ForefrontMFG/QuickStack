@@ -3,7 +3,8 @@
 Saved in the settings file as cfg['defaults']. A job's own saved choice always wins over these:
 they only set what a new job starts with. 'generate' is the exception: not a dialog choice, it says
 whether toolpaths that have never been generated are generated after Build (every job).
-'milling_buttons' isn't one either: it's which QuickStack buttons show in Milling > Setup.
+'milling_buttons' isn't one either: it's which QuickStack buttons show in Milling > Setup. Nor is
+'op1_clear_cm': the least room Orient Part wants between the part and the OP 1 jaws before it warns.
 """
 
 from .library import (OP1_WCS_DEFAULT, OP2_WCS_DEFAULT, OP2_OFFSET_DEFAULT, clean_wcs, machine_wcs,
@@ -54,12 +55,19 @@ SETUPS = tuple(range(1, qo.MAX_OPS + 1))                      # how many ops a n
 BUILT_IN = {'part_from': PART_FILE, 'newfrom_part_from': PART_FILE, 'face_is': FACE_DOWN,
             'setups': qo.NEW_JOB_OPS,
             'op2_offset': OP2_OFFSET_DEFAULT, 'stock_mode': MODE_REL_BOX, 'generate': GEN_NO,
+            'op1_clear_cm': 0.0,
             'milling_buttons': MILLING_BUILT_IN, 'op1_stack': '', 'op2_stack': '',
             'prep_from': PREP_FILE, 'op1_template': TPL_LAST, 'op2_template': TPL_LAST, 'softjaw_template': TPL_LAST}
 
 
 def _pick(value, allowed, fallback):
     return value if value in allowed else fallback
+
+
+def _length(value, fallback):
+    """A length in cm, 0 or more."""
+    ok = isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0
+    return float(value) if ok else fallback
 
 
 def _milling(value):
@@ -84,6 +92,7 @@ def get(cfg):
         'op2_offset': op2_offset(d.get('op2_offset')),
         'stock_mode': _pick(d.get('stock_mode'), STOCK_MODES, BUILT_IN['stock_mode']),
         'generate': _pick(d.get('generate'), GENERATE, BUILT_IN['generate']),
+        'op1_clear_cm': _length(d.get('op1_clear_cm'), BUILT_IN['op1_clear_cm']),
         'milling_buttons': _milling(d.get('milling_buttons')),
     })
 

@@ -26,6 +26,7 @@ NEWJOB_CMD = 'QuickStack_NewJob'
 NEWFROM_CMD = 'QuickStack_NewFromJob'
 ORIENT_CMD = 'QuickStack_Orient'
 ATTR = 'QuickStack'
+FOLDER_ATTR = 'save_folder_id'     # the Fusion folder another add-in chose for this job
 PART_NAME = 'Part'
 STOCK_NAME = 'Stock'
 _handlers = []
@@ -206,11 +207,13 @@ def _source_bodies(design):
 
 
 def _new_job(source, panel_file, templates=None, seed=None, job_name=None, part_path=None, attributes=(),
-             work_order=None):
+             work_order=None, folder_id=None):
     """seed / job_name / part_path: from New From Job (the parent's settings, the name the user typed,
     and the part file already picked in its dialog) or another add-in (fusion_api). attributes:
     (group, name, text) another add-in keeps on the job; they're there before the job is first saved.
     work_order: its number, when Settings keeps a folder for each one (the first Build makes it: _save).
+    folder_id: the Fusion folder that add-in chose for the job, else the jobs folder from Settings. Only
+    for jobs that go to the cloud: it never overrides keeping them on this computer (_save).
     True when the job was made and Orient Part opened; otherwise the user has been told why not."""
     app, ui = _app(), _ui()
     try:
@@ -339,6 +342,8 @@ def _new_job(source, panel_file, templates=None, seed=None, job_name=None, part_
         if templates:
             from . import fusion_templates
             fusion_templates.save_job_choices(design, templates)
+        if folder_id:
+            design.attributes.add(ATTR, FOLDER_ATTR, folder_id)
         for group, attr_name, text in attributes:
             design.attributes.add(group, attr_name, text)
         app.activeViewport.fit()
@@ -1815,8 +1820,7 @@ class OrientController(object):
                 self._fmt(dv.width), dv.width / sy, self._fmt(dv.flat), self._fmt(dv.depth)))
             lines.extend('⚠ ' + w for w in dv.warnings)
         else:
-            lines.append('Top stock {}   Bottom stock {}'.format(self._fmt(plan.face_top),
-                                                                self._fmt(plan.face_bottom)))
+            lines += self._clamp_lines(plan)
         if not self.built:                            # a built job's OP 1 keeps the WCS it has
             lines.append('OP 1 WCS: {} (set in Machine)'.format(
                 WCS_LABELS[qd.op1_wcs(self._machine(), self.qs_cfg)]))
@@ -1842,6 +1846,26 @@ class OrientController(object):
                     (ln.startswith('⚠') and not (msg and ln == '⚠ ' + msg))]
         self.inputs.itemById('readout').text = '\n'.join(ln for ln in lines if ln not in problems)
         self._status(problems)
+
+    def _clamp_lines(self, plan):
+        """Stock on top and under the part, how much of it flat jaws grip, and a warning when they
+        grip more than there is. OP 1 only: later ops' jaws are placed on the part, not on stock."""
+        under = 'Top stock {}   Under the part {}'.format(self._fmt(plan.face_top), self._fmt(plan.face_bottom))
+        st = self._stack()
+        got = self.lib.clamp_stock(st)
+        if not got or got[0] <= 0:
+            return [under]
+        grip, measured = got
+        clear = qd.get(self.qs_cfg)['op1_clear_cm']   # Settings > Defaults
+        lines = ['{} (jaws grip {}{})'.format(under, self._fmt(grip),
+                                              ' + {} clearance'.format(self._fmt(clear)) if clear > 0 else '')]
+        if not measured:
+            jaw = self.lib.item(st['jaws']['urn'])
+            lines.append('{} is this machine\'s Jaws grip number.{}'.format(
+                self._fmt(grip), ' To use the jaw\'s own, open {} and click Register again.'.format(jaw['name'])
+                if jaw['kind'] == nm.HARD_JAW else ''))
+        warn = om.clamp_warning(plan.face_bottom, grip, self._mode(), self._axis(), self._fmt, clear)
+        return lines + (['⚠ ' + warn] if warn else [])
 
     def _status(self, problems):
         """Problems show above the collapsed Result, so nothing important is hidden."""
@@ -2564,6 +2588,26 @@ def _jobs_folder(app):
         return None
 
 
+def _chosen_folder(app, design):
+    """(folder, warning) for the folder another add-in chose for this job (new_job's folder_id):
+    (None, '') when it chose none, (None, what to tell the user) when that folder can't be found."""
+    chosen = design.attributes.itemByName(ATTR, FOLDER_ATTR)
+    if chosen is None or not chosen.value:
+        return None, ''
+    try:
+        folder = app.data.findFolderById(chosen.value)
+    except Exception as ex:
+        trail.step('Save: looking for the chosen folder failed ({})'.format(ex))
+        from .fusion_setup import clear_api_error
+        clear_api_error()                        # or the next call, finding the jobs folder, fails too
+        folder = None
+    if folder is None:
+        trail.step('Save: chosen folder {!r} not found'.format(chosen.value))
+        return None, ('\n⚠ The Fusion folder chosen for this job could not be found, so it was saved here '
+                      'instead. Move it in the Data Panel if it belongs somewhere else.')
+    return folder, ''
+
+
 def local_jobs():
     """Local folder for jobs when 'Keep jobs local' is on in Settings, else None. None does NOT mean
     the cloud is fine: ask where_to_save for that."""
@@ -2689,11 +2733,12 @@ def _save(design, note):
         made = '\n⚠ Work order folder not made. {}'.format(ex)
     if doc.dataFile is None:
         name = _job_name(design)
-        folder = _jobs_folder(app) or app.data.activeFolder or app.data.activeProject.rootFolder
+        folder, warning = _chosen_folder(app, design)
+        folder = folder or _jobs_folder(app) or app.data.activeFolder or app.data.activeProject.rootFolder
         if doc.saveAs(name, folder, 'QuickStack job', '') is False:
             trail.step('Save: saveAs refused')
             return '\n⚠ NOT SAVED: Fusion refused to save "{}" in {}. Save it yourself.'.format(name, folder.name)
-        return '\nSaved as "{}" in {}.'.format(name, folder.name) + made
+        return '\nSaved as "{}" in {}.'.format(name, folder.name) + warning + made
     if doc.save(note) is False:
         trail.step('Save: save refused')
         return '\n⚠ NOT SAVED: Fusion refused to save the job. Save it yourself.'

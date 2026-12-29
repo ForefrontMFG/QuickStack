@@ -659,6 +659,25 @@ class Library(object):
         r = own or entered
         return (r[0], max(r)) if r else None
 
+    def clamp_stock(self, stack):
+        """(cm, measured): how much of the stock's bottom this stack's flat jaws hold. Measured on the
+        jaw when it was registered, else the machine's number. None when it doesn't apply: no jaws,
+        or dovetail jaws (their depth is checked on its own)."""
+        jaws = (stack or {}).get('jaws')
+        jaw = self.item(jaws.get('urn')) if jaws else None
+        if jaw is None or nm.grip_of(jaw)['type'] == nm.GRIP_DOVETAIL:
+            return None
+        seat = jaws.get('seat') or nm.SEAT_STEP
+        turned = bool(jaws.get('reversed')) or jaws.get('position') == 'R'
+        machine = self.stock_rule(stack['machine']).clamp if stack.get('machine') in self.machines else 0.0
+        high = RE.grip_height(jaw.get('reach_cm'), turned, seat)
+        if high is None:
+            return machine, False
+        if seat == nm.SEAT_BASE_TOP and high < machine:
+            return machine, False                       # sits lower than the step: high is only the least
+        # Stock lifted by the stack's Adjustment sits that much less deep in the jaws.
+        return max(0.0, high - (stack.get('offsets') or {}).get('z_cm', 0.0)), True
+
     def ranges_by_jaw(self, ranges_cm, range_jaw, jaw_type):
         """For Register, before the vise is saved: what each jaw of this jaw type gets from the typed
         ranges when they are for range_jaw. [(jaw name, {position: (lo, hi)} or None when it isn't

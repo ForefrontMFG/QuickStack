@@ -187,9 +187,15 @@ class MachineController(object):
         st = i.addGroupCommandInput('stock', 'Stock sizing for new jobs')
         c = st.children
         for key, label in (('xy', 'Per side X/Y'), ('top', 'Top (OP 1 facing)'),
-                           ('bottom', 'Bottom (under part)'), ('round', 'Round stock up to')):
+                           ('bottom', 'Bottom (under part)'), ('round', 'Round stock up to'),
+                           ('clamp', 'Jaws grip (for jaws not measured)')):
             _label_above(c, key, label)
             _wide(c.addValueInput(key, '', self.units, adsk.core.ValueInput.createByReal(0.0)))
+        c.itemById('clamp').tooltip = (
+            'How much of the bottom of the stock flat jaws hold. Orient Part warns when there is less than '
+            'this under the part, because the tool could then hit the jaws.\n'
+            'Used only for jaws that weren\'t measured when they were registered; measured jaws use their '
+            'own. It doesn\'t change the stock size. 0 = no warning for those jaws.')
         _label_above(i, 'fusion_machine', 'Fusion machine')
         fm = _wide(i.addDropDownCommandInput('fusion_machine', '', adsk.core.DropDownStyles.TextListDropDownStyle))
         fm.tooltip = 'The machine from your Fusion machine library. Assigned to Prep, OP 1 and OP 2.'
@@ -226,7 +232,8 @@ class MachineController(object):
             i.itemById('plate_{}'.format(n)).value = p['urn'] in on
         rule = StockRule.from_dict(m.get('stock') if m else
                                   {'xy_cm': 0.127, 'top_cm': 0.0508, 'bottom_cm': 0.635, 'round_cm': 0.3175})
-        for key, val in (('xy', rule.xy), ('top', rule.top), ('bottom', rule.bottom), ('round', rule.round_to)):
+        for key, val in (('xy', rule.xy), ('top', rule.top), ('bottom', rule.bottom), ('round', rule.round_to),
+                         ('clamp', rule.clamp)):
             _length(i, key, val)
         labels = [NONE] + [lab for lab, url in self.fusion_machines]
         cur = next((lab for lab, url in self.fusion_machines if m and url == m.get('fusion_machine')), NONE)
@@ -267,7 +274,7 @@ class MachineController(object):
             return
         plates = [p['urn'] for n, p in enumerate(self.plates) if i.itemById('plate_{}'.format(n)).value]
         rule = StockRule(i.itemById('xy').value, i.itemById('top').value,
-                         i.itemById('bottom').value, i.itemById('round').value)
+                         i.itemById('bottom').value, i.itemById('round').value, i.itemById('clamp').value)
         by_label = {lab: k for k, lab in WCS_LABELS.items()}
         saved = self.lib.save_machine(i.itemById('name').value, plates, rule,
                                       self._fusion_machine_url(), i.itemById('notes').value,

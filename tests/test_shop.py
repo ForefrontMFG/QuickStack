@@ -131,8 +131,10 @@ class InUse(FusionStandIn):
     def dialog(self, pick=None):
         from test_wcs_dialogs import _Input
         self.adsk.core.DropDownStyles = mock.MagicMock()
+        self.adsk.core.ValueInput = types.SimpleNamespace(createByReal=lambda v: v)
         self.adsk.core.DialogResults.DialogOK = 1
         fs = self.load('fusion_settings')
+        self.put(mock.patch.object(self.load('fusion_machines'), '_length_units', return_value='in'))
         self.put(mock.patch.object(self.load('fusion_templates'), 'list_templates',
                                    return_value=[('Cloud / Rough', 'cloud://rough'), ('Local / Mine', 'user://mine')]))
         self.put(mock.patch.object(self.load('fusion_milling'), 'queue_refresh'))
@@ -178,7 +180,9 @@ class InUse(FusionStandIn):
         c.changed(edit)
         self.assertTrue(c.inputs.itemById('def_setups').isEnabled)
         c.inputs.itemById('def_setups').pick('2')
+        c.inputs.itemById('def_op1_clear_cm').value = 0.0508
         c.execute()
+        self.assertEqual(D.get(self.read())['op1_clear_cm'], 0.0508)       # the clearance is shared too
         self.assertEqual(self.shop_file()['defaults']['setups'], 2)
         self.assertEqual(D.get(self.read())['setups'], 2)
 

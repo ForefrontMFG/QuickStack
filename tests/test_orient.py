@@ -114,6 +114,36 @@ class StockTests(unittest.TestCase):
             o.StockRule(xy=-1)
 
 
+class ClampWarningTests(unittest.TestCase):
+    def warn(self, under, grip=0.635, mode=o.MODE_FIX_BOX, axis=o.AXIS_X):
+        return o.clamp_warning(under, grip, mode, axis, lambda cm: '{:.3f} in'.format(cm / 2.54))
+
+    def test_enough(self):
+        self.assertIsNone(self.warn(0.635))
+        self.assertIsNone(self.warn(0.635 - 1e-9))       # float noise
+        self.assertIsNone(self.warn(0.0, grip=0.0))      # no number: no warning
+
+    def test_too_little_says_both_numbers(self):
+        got = self.warn(0.381)
+        self.assertIn('Only 0.150 in of stock under the part', got)
+        self.assertIn('jaws grip 0.250 in', got)
+
+    def test_what_to_change(self):
+        for mode, axis, words in ((o.MODE_REL_BOX, o.AXIS_X, 'Bottom'), (o.MODE_FIX_BOX, o.AXIS_X, 'Stock Z'),
+                                  (o.MODE_REL_CYL, o.AXIS_X, 'Radial'), (o.MODE_REL_CYL, o.AXIS_Z, 'Bottom'),
+                                  (o.MODE_FIX_CYL, o.AXIS_X, 'Diameter'), (o.MODE_FIX_CYL, o.AXIS_Z, 'Length'),
+                                  (o.MODE_SOLID, o.AXIS_X, 'stock body')):
+            self.assertIn(words, self.warn(0.0, mode=mode, axis=axis))
+
+    def test_the_number_does_not_change_the_stock(self):
+        a, b = (o.plan_stock((0, 0, 0), (4, 2, 1), o.StockRule(0.1, 0.1, 0.1, 0, clamp=c)) for c in (0.0, 2.0))
+        self.assertEqual(a.size, b.size)
+
+    def test_saved_with_the_rule(self):
+        self.assertEqual(o.StockRule.from_dict({}).clamp, o.CLAMP_DEFAULT)       # older machine
+        self.assertEqual(o.StockRule.from_dict(o.StockRule(clamp=0.0).to_dict()).clamp, 0.0)
+
+
 if __name__ == '__main__':
     unittest.main()
 

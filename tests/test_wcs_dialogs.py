@@ -82,6 +82,7 @@ class WcsDialogs(FusionStandIn):
 
     def settings(self, templates=()):
         fs = self.load('fusion_settings')
+        self.put(mock.patch.object(self.load('fusion_machines'), '_length_units', return_value='in'))
         self.put(mock.patch.object(self.load('fusion_templates'), 'list_templates', return_value=list(templates)))
         self.put(mock.patch.object(self.load('fusion_milling'), 'queue_refresh'))
         c = fs._Controller(_Input({}))
