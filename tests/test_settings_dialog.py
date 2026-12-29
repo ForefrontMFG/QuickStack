@@ -28,6 +28,9 @@ class Inputs(object):
     def addBoolValueInput(self, id_, name, box, icon, value):
         return self._add(id_, name, value=value)
 
+    def addValueInput(self, id_, name, units, value):
+        return self._add(id_, name, value=value)
+
     def addDropDownCommandInput(self, id_, name, style):
         inp = self._add(id_, name, selectedItem=None)
 
@@ -64,6 +67,8 @@ class SettingsDialog(FusionStandIn):
     def open(self, cfg):
         fs = self.load('fusion_settings')
         self.adsk.core.DropDownStyles.TextListDropDownStyle = 0
+        self.adsk.core.ValueInput.createByReal = staticmethod(float)
+        self.adsk.fusion.Design.cast = staticmethod(lambda _p: None)       # no design open
         self.put(mock.patch.object(fs, 'load_config', lambda: cfg))
         self.put(mock.patch.object(fs, 'library_path', lambda: 'library.json'))
         lib = types.SimpleNamespace(
@@ -85,7 +90,7 @@ class SettingsDialog(FusionStandIn):
 
     def test_ok_without_a_change_keeps_every_default(self):
         cfg = {'defaults': {'part_from': 'here', 'newfrom_part_from': 'panel', 'face_is': 'up',
-                            'op2_offset': 4, 'generate': 'yes', 'milling_buttons': ['QuickStack_Help']}}
+                            'op2_offset': 4, 'generate': 'yes', 'op1_clear_cm': 0.1, 'milling_buttons': ['QuickStack_Help']}}
         want = D.get(cfg)
         self.open(cfg).execute()
         self.assertEqual(self.saved[-1]['defaults'], want)
@@ -97,10 +102,12 @@ class SettingsDialog(FusionStandIn):
         ctl.inputs.itemById('def_mill_QuickStack_NewJob').value = False
         ctl.inputs.itemById('def_mill_QuickStack_AdjustStock').value = True
         ctl.inputs.itemById('def_setups').selectedItem = types.SimpleNamespace(name='2')
+        ctl.inputs.itemById('def_op1_clear_cm').value = 0.0508
         ctl.execute()
         self.assertEqual(self.saved[-1]['defaults']['milling_buttons'],
                          ['QuickStack_Orient', 'QuickStack_AdjustStock', 'QuickStack_SoftJaws'])
         self.assertEqual(self.saved[-1]['defaults']['setups'], 2)
+        self.assertEqual(self.saved[-1]['defaults']['op1_clear_cm'], 0.0508)
         self.assertEqual(len(self.refreshes()), 1)
 
 
