@@ -24,6 +24,7 @@ NEWJOB_CMD = 'QuickStack_NewJob'
 NEWFROM_CMD = 'QuickStack_NewFromJob'
 ORIENT_CMD = 'QuickStack_Orient'
 ATTR = 'QuickStack'
+FOLDER_ATTR = 'save_folder_id'     # the Fusion folder another add-in chose for this job
 PART_NAME = 'Part'
 STOCK_NAME = 'Stock'
 _handlers = []
@@ -167,10 +168,12 @@ def _source_bodies(design):
     return out
 
 
-def _new_job(source, panel_file, templates=None, seed=None, job_name=None, part_path=None, attributes=()):
+def _new_job(source, panel_file, templates=None, seed=None, job_name=None, part_path=None, attributes=(),
+             folder_id=None):
     """seed / job_name / part_path: from New From Job (the parent's settings, the name the user typed,
     and the part file already picked in its dialog) or another add-in (fusion_api). attributes:
     (group, name, text) another add-in keeps on the job; they're there before the job is first saved.
+    folder_id: the Fusion folder that add-in chose for the job, else the jobs folder from Settings.
     True when the job was made and Orient Part opened; otherwise the user has been told why not."""
     app, ui = _app(), _ui()
     try:
@@ -288,6 +291,8 @@ def _new_job(source, panel_file, templates=None, seed=None, job_name=None, part_
         if templates:
             from . import fusion_templates
             fusion_templates.save_job_choices(design, templates)
+        if folder_id:
+            design.attributes.add(ATTR, FOLDER_ATTR, folder_id)
         for group, attr_name, text in attributes:
             design.attributes.add(group, attr_name, text)
         app.activeViewport.fit()
@@ -2219,6 +2224,26 @@ def _jobs_folder(app):
         return None
 
 
+def _chosen_folder(app, design):
+    """(folder, warning) for the folder another add-in chose for this job (new_job's folder_id):
+    (None, '') when it chose none, (None, what to tell the user) when that folder can't be found."""
+    chosen = design.attributes.itemByName(ATTR, FOLDER_ATTR)
+    if chosen is None or not chosen.value:
+        return None, ''
+    try:
+        folder = app.data.findFolderById(chosen.value)
+    except Exception as ex:
+        trail.step('Save: looking for the chosen folder failed ({})'.format(ex))
+        from .fusion_setup import clear_api_error
+        clear_api_error()                        # or the next call, finding the jobs folder, fails too
+        folder = None
+    if folder is None:
+        trail.step('Save: chosen folder {!r} not found'.format(chosen.value))
+        return None, ('\n⚠ The Fusion folder chosen for this job could not be found, so it was saved here '
+                      'instead. Move it in the Data Panel if it belongs somewhere else.')
+    return folder, ''
+
+
 def local_jobs():
     """Local folder for jobs when 'Keep jobs local' is on in Settings, else None."""
     from .fusion_register import load_config
@@ -2289,9 +2314,10 @@ def _save(design, note):
         return '\nExported to {} (not saved to the cloud).'.format(path)
     if doc.dataFile is None:
         name = _job_name(design)
-        folder = _jobs_folder(app) or app.data.activeFolder or app.data.activeProject.rootFolder
+        folder, warning = _chosen_folder(app, design)
+        folder = folder or _jobs_folder(app) or app.data.activeFolder or app.data.activeProject.rootFolder
         doc.saveAs(name, folder, 'QuickStack job', '')
-        return '\nSaved as "{}" in {}.'.format(name, folder.name)
+        return '\nSaved as "{}" in {}.'.format(name, folder.name) + warning
     doc.save(note)
     return '\nSaved.'
 

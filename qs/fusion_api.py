@@ -25,12 +25,14 @@ def stacks():
             for m in lib.machine_list() for st in lib.stacks_for(m['id'])]
 
 
-def new_job(part_path, name, stack_id=None, stock_cm=None, attributes=()):
+def new_job(part_path, name, stack_id=None, stock_cm=None, attributes=(), folder_id=None):
     """New Job from a file on this computer, then Orient Part with this stack and stock size filled in.
 
     part_path: STEP, IGES, SAT, SMT or F3D. name: what the job is saved as. stack_id: from stacks().
     stock_cm: (X, Y, Z) of the stock as it sits in OP 1, for the Fixed size box. attributes: [(group,
     name, text)] to keep on the design, so your add-in knows the job when Fusion saves it.
+    folder_id: the id of the Fusion folder (DataFolder.id) to save the job in. Without it, or if that folder
+    can't be found, the job goes to the jobs folder from Settings. Keep jobs local wins over both.
 
     True once Orient Part is opening. The user still picks the face and clicks Build there, which
     saves the job (or cancels, which leaves the unsaved design open). False when the job couldn't be
@@ -49,4 +51,4 @@ def new_job(part_path, name, stack_id=None, stock_cm=None, attributes=()):
         machine = lib.machines.get(stack['machine'])
     seed = newfrom.start_seed(stack, machine, stock_cm)
     return bool(fusion_job._new_job(fusion_job.SRC_FILE, None, seed=seed, job_name=name, part_path=part_path,
-                                    attributes=attributes))
+                                    attributes=attributes, folder_id=folder_id))

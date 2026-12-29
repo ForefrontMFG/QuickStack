@@ -26,6 +26,8 @@ New Job, Orient Part and Adjust Stock are also in Manufacture > Milling > Setup,
 ## Starting a job from another add-in
 Another add-in (an order list, say) can start New Job with a file, a name, a stack and the stock size already
 chosen: `stacks()` and `new_job()` in `qs/fusion_api.py`. Orient Part opens as usual and you Build there.
+It can also choose the Fusion folder the job is saved in (`folder_id`); otherwise it's the jobs folder from Settings.
+Keep jobs local wins over both.
 
 ## Joint origins (each with Z pointing up as the part sits in use)
 | Kind | Joint origins |
