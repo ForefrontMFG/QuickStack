@@ -1682,8 +1682,7 @@ class OrientController(object):
                 self._fmt(dv.width), dv.width / sy, self._fmt(dv.flat), self._fmt(dv.depth)))
             lines.extend('⚠ ' + w for w in dv.warnings)
         else:
-            lines.append('Top stock {}   Bottom stock {}'.format(self._fmt(plan.face_top),
-                                                                self._fmt(plan.face_bottom)))
+            lines += self._clamp_lines(plan)
         if not self.built:                            # a built job's OP 1 keeps the WCS it has
             lines.append('OP 1 WCS: {} ({})'.format(
                 WCS_LABELS[qd.op1_wcs(self._machine(), self.qs_cfg)],
@@ -1710,6 +1709,24 @@ class OrientController(object):
                     (ln.startswith('⚠') and not (msg and ln == '⚠ ' + msg))]
         self.inputs.itemById('readout').text = '\n'.join(ln for ln in lines if ln not in problems)
         self._status(problems)
+
+    def _clamp_lines(self, plan):
+        """Stock on top and under the part, how much of it flat jaws grip, and a warning when they
+        grip more than there is. OP 1 only: later ops' jaws are placed on the part, not on stock."""
+        under = 'Top stock {}   Under the part {}'.format(self._fmt(plan.face_top), self._fmt(plan.face_bottom))
+        st = self._stack()
+        got = self.lib.clamp_stock(st)
+        if not got or got[0] <= 0:
+            return [under]
+        grip, measured = got
+        lines = ['{} (jaws grip {})'.format(under, self._fmt(grip))]
+        if not measured:
+            jaw = self.lib.item(st['jaws']['urn'])
+            lines.append('{} is this machine\'s Jaws grip number.{}'.format(
+                self._fmt(grip), ' To use the jaw\'s own, open {} and click Register again.'.format(jaw['name'])
+                if jaw['kind'] == nm.HARD_JAW else ''))
+        warn = om.clamp_warning(plan.face_bottom, grip, self._mode(), self._axis(), self._fmt)
+        return lines + (['⚠ ' + warn] if warn else [])
 
     def _status(self, problems):
         """Problems show above the collapsed Result, so nothing important is hidden."""

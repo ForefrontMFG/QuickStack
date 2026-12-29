@@ -11,6 +11,7 @@ from . import reach as RE
 from . import fusion_pictures, pictures
 from .library import Library, LibraryError
 from .fusion_register import library_path, open_library
+from .orient import CLAMP_DEFAULT
 
 CMD_ID = 'QuickStack_Library'
 _handlers = []
@@ -203,9 +204,9 @@ class _Controller(object):
         stacks = [s['name'] for s in self.lib.stacks_for(m['id'])]
         i.itemById('m_info').text = '\n'.join([
             'Plates: ' + (', '.join(plates) or 'none'),
-            'Stock: per side {}, top {}, bottom {}, round to {}'.format(
+            'Stock: per side {}, top {}, bottom {}, round to {}. Jaws grip {} if not measured'.format(
                 _len(rule.get('xy_cm', 0)), _len(rule.get('top_cm', 0)), _len(rule.get('bottom_cm', 0)),
-                _len(rule.get('round_cm', 0))),
+                _len(rule.get('round_cm', 0)), _len(rule.get('clamp_cm', CLAMP_DEFAULT))),
             'Fusion machine: ' + (self._machine_label(m.get('fusion_machine')) or 'not set'),
             'Stacks ({}): {}'.format(len(stacks), ', '.join(stacks) or 'none')])
         _fit_rows(i.itemById('m_info'), i.itemById('m_info').text.split('\n'))
