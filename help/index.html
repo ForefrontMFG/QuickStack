@@ -252,10 +252,11 @@
         </ul>
       </div>
     </details>
-    <details class="sub" id="orient-build" data-find="too big too small jaws close opening">
+    <details class="sub" id="orient-build" data-find="too big too small jaws close opening clamp stock grip height">
       <summary>Result and Build</summary>
       <div>
         <p><b>Result</b> shows the stock, part and dovetail sizes and what the jaws close on. A ✖ line means this stack can't hold the stock, and lists stacks that can. Change the stock or pick another stack.</p>
+        <p><b>Under the part … (jaws grip …)</b>, for flat jaws in OP 1: the stock below the part, and how much of it the jaws hold. A ⚠ line shows when the jaws grip more than there is, because the tool could then hit them. Change what it names, or Build anyway. The grip is measured on the jaw in <a href="#register-jaw">Register</a>; for a jaw that isn't measured it's the <a href="#machine">machine's</a> number.</p>
         <p><b>Build</b> makes the stock, places the stacks, creates the setups and saves the job. Setups are finished just after the dialog closes: wait for the result message.</p>
       </div>
     </details>
@@ -538,6 +539,7 @@
       <div>
         <ul>
           <li><b>Jaws are measured when you register them</b>, so their clamping range can be worked out. The bodies have to be showing. If a dialog says a jaw is <i>not measured yet</i>, or you changed its shape, open it and register it again.</li>
+          <li><b>Check</b> shows how much of the bottom of the stock a flat jaw grips, from FM_Grip up to the top of the gripping face. Orient Part warns when there's less stock than that <a href="#orient-build">under the part</a>.</li>
           <li><b>How it grips</b>: <i>Flat / step</i> or <i>5th Axis vise dovetail</i>.</li>
           <li><b>Flat stock: pocket floor below jaw top</b> and <b>lip tip back from the corner</b> (dovetail jaws): used when the jaws hold <a href="#orient-dovetail">flat stock on the dovetail edge</a>. Measure them on the jaw with Inspect &gt; Measure. The lip tip is the chamfer's size.</li>
         </ul>
@@ -561,6 +563,7 @@
     <ul>
       <li><b>Name</b>, and the <b>plates</b> that live on it (zero-point and adapter plates).</li>
       <li><b>Stock sizing for new jobs</b>: how much to add per side, on top (.020" to start with) and under the part, and what to round up to.</li>
+      <li><b>Jaws grip (for jaws not measured)</b>: how much of the bottom of the stock flat jaws hold (.200" to start with). Only used for the <a href="#orient-build">warning in Orient Part</a>, and only until the jaw is <a href="#register-jaw">measured</a>. 0 turns it off for those jaws.</li>
       <li><b>Fusion machine</b>: from your machine library. Every setup gets it, so simulation, 3+2 tool angles and the post use the real machine.</li>
     </ul>
     <details class="sub" id="machine-wcs" data-find="origin zero x0 y0 z0 g54 pallet stock top">
@@ -703,6 +706,7 @@
   <tr><th>You see</th><th>Do this</th></tr>
   <tr><td>Jaws list says (none)</td><td>The vise and jaws have different <a href="#register-type">Jaw type</a> text. Stack's Check lists both; fix it in Register.</td></tr>
   <tr><td>✖ … stack's jaws close no smaller than …</td><td>Pick one of the stacks it lists, or change the stock.</td></tr>
+  <tr><td>⚠ Only … of stock under the part, but the jaws grip …</td><td>The part sits down between the jaws, so the tool could hit them. Change what the line names (usually <b>Bottom</b> or <b>Stock Z</b>), or Build anyway if you mean it. Number looks wrong? See <a href="#register-jaw">measuring jaws</a>.</td></tr>
   <tr><td>✖ about the jaw gap</td><td>The gap has to be smaller than the part and inside what the vise opens to. Change <a href="#orient-gap">Jaw gap</a>, or type 0 to go back to QuickStack's own.</td></tr>
   <tr><td>The soft jaws were NOT cut</td><td>The lines under it say why, usually the part depth or the jaw gap. Fix it and run <a href="#softjaws">Soft Jaws</a> again.</td></tr>
   <tr><td>⚠ The clamping range may be wrong, or a jaw is not measured yet</td><td>Open that jaw, make sure its bodies are showing, and click <a href="#register-jaw">Register</a> again. You can still Build.</td></tr>
