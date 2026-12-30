@@ -5,6 +5,7 @@ they only set what a new job starts with. 'generate' is the exception: not a dia
 whether toolpaths that have never been generated are generated after Build (every job).
 'milling_buttons' isn't one either: it's which QuickStack buttons show in Milling > Setup. Nor is
 'op1_clear_cm': the least room Orient Part wants between the part and the OP 1 jaws before it warns.
+'relief_tool_cm': the Corner relief end mill Soft Jaws starts with, until a job has its own.
 """
 
 from .library import (OP1_OFFSET, OP1_WCS_DEFAULT, OP2_WCS_DEFAULT, OP2_OFFSET_DEFAULT, WCS_PLATE_TOP, clean_wcs,
@@ -55,7 +56,7 @@ SETUPS = tuple(range(1, qo.MAX_OPS + 1))                      # how many ops a n
 BUILT_IN = {'part_from': PART_FILE, 'newfrom_part_from': PART_FILE, 'face_is': FACE_DOWN,
             'setups': qo.NEW_JOB_OPS,
             'op2_offset': OP2_OFFSET_DEFAULT, 'stock_mode': MODE_REL_BOX, 'generate': GEN_NO,
-            'op1_clear_cm': 0.0,
+            'op1_clear_cm': 0.0, 'relief_tool_cm': 0.15875,
             'milling_buttons': MILLING_BUILT_IN, 'op1_stack': '', 'op2_stack': '',
             'prep_from': PREP_FILE, 'op1_template': TPL_LAST, 'op2_template': TPL_LAST, 'softjaw_template': TPL_LAST}
 
@@ -93,6 +94,7 @@ def get(cfg):
         'stock_mode': _pick(d.get('stock_mode'), STOCK_MODES, BUILT_IN['stock_mode']),
         'generate': _pick(d.get('generate'), GENERATE, BUILT_IN['generate']),
         'op1_clear_cm': _length(d.get('op1_clear_cm'), BUILT_IN['op1_clear_cm']),
+        'relief_tool_cm': _length(d.get('relief_tool_cm'), 0.0) or BUILT_IN['relief_tool_cm'],
         'milling_buttons': _milling(d.get('milling_buttons')),
     })
 

@@ -163,6 +163,10 @@ class _Controller(object):
                          'Orient Part warns when there is less, on every job.\n'
                          'It\'s added to what the jaws grip, and doesn\'t change the stock size. '
                          '0 = warn only when the part sits down between the jaws.')
+        relief = g.addValueInput('def_relief_tool_cm', 'Soft jaw relief end mill', _length_units(),
+                                 adsk.core.ValueInput.createByReal(d['relief_tool_cm']))
+        relief.tooltip = ('Soft Jaws: the Corner relief end mill a job starts with, until you cut its jaws with '
+                          'another one.')
         self._build_stack_defaults(section('stacks', 'Stacks and templates'), drop, d)
         g = section('toolpaths', 'Toolpaths')
         drop(g, 'generate', 'Generate', list(qd.GENERATE_LABELS), d['generate'],
@@ -306,6 +310,7 @@ class _Controller(object):
             if item is not None and item.name in by_text:
                 out[key] = by_text[item.name]
         out['op1_clear_cm'] = self.inputs.itemById('def_op1_clear_cm').value
+        out['relief_tool_cm'] = self.inputs.itemById('def_relief_tool_cm').value
         out['milling_buttons'] = [k for k in qd.MILLING_IDS if self.inputs.itemById('def_mill_' + k).value]
         self.cfg['defaults'] = qd.keep_saved_wcs(qd.get({'defaults': out}), self.cfg)
 

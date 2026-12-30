@@ -149,6 +149,19 @@ class _NewJobCreated(adsk.core.CommandCreatedEventHandler):
             _ui().messageBox(traceback.format_exc(), 'QuickStack')
 
 
+def add_op_heading(inputs, key, label):
+    """A line across the dialog with the op's name in bold under it. Fusion can't bold an input's own label."""
+    inputs.addSeparatorCommandInput('line_' + key)
+    inputs.addTextBoxCommandInput('head_' + key, '', '<b>{}</b>'.format(label.upper()), 1, True).isFullWidth = True
+
+
+def show_op_heading(inputs, key, on):
+    for k in ('line_', 'head_'):
+        inp = inputs.itemById(k + key)
+        if inp is not None:
+            inp.isVisible = on
+
+
 def add_work_order(inputs):
     """The Work order box in New Job and New From Job, when Settings keeps a folder for each one."""
     from . import workorder
@@ -545,6 +558,9 @@ def _import_file(app, path, comp):
 # ================================================================== Orient
 
 class OrientController(object):
+    _building = False                        # True once Build has measured the part
+    _last_o = _last_extents = None           # orientation and part size from the last compute()
+
     def __init__(self, cmd, adjust=False):
         self.adjust = adjust                 # Adjust Stock: same command without the orientation picks
         self.cmd = cmd
@@ -712,7 +728,8 @@ class OrientController(object):
                              'Z': 'Plus is up (spacers or parallels under it), minus is down (a bar pushed '
                                   'into a collet).'}[ax_]
 
-        i.addDropDownCommandInput('stack_prep', 'Prep', dd).tooltip = 'Prep stack (holds the raw block)'
+        add_op_heading(i, 'prep', 'Prep')
+        i.addDropDownCommandInput('stack_prep', 'Stack', dd).tooltip = 'Prep stack (holds the raw block)'
         fusion_pictures.add_input(i, 'pic_prep')
         prep_ops = self.seeded and (self.last_rec.get('ops') or {}).get('prep')
         pt = i.addDropDownCommandInput('tpl_prep', 'Template', dd)
@@ -732,7 +749,8 @@ class OrientController(object):
                       'Settings. Its operations are resized to this dovetail. It\'s added when QuickStack first '
                       'fills Prep; operations already there are kept.')
         shift_inputs('prep', 'Prep')
-        i.addDropDownCommandInput('stack', 'OP 1', dd).tooltip = 'OP 1 stack'
+        add_op_heading(i, 'op1', 'OP 1')
+        i.addDropDownCommandInput('stack', 'Stack', dd).tooltip = 'OP 1 stack'
         fusion_pictures.add_input(i, 'pic_op1')
         tpl_dd('op1', 'Template')
         o1 = i.addDropDownCommandInput('op1_offset', 'Offset', dd)
@@ -761,7 +779,8 @@ class OrientController(object):
         shift_inputs('op1', 'OP 1')
         for n in range(2, qo.MAX_OPS + 1):
             k = qo.key(n)
-            i.addDropDownCommandInput('stack_' + k, qo.name(n), dd).tooltip = \
+            add_op_heading(i, k, qo.name(n))
+            i.addDropDownCommandInput('stack_' + k, 'Stack', dd).tooltip = \
                 '{} stack (holds the part on the side picked below)'.format(qo.name(n))
             fusion_pictures.add_input(i, 'pic_' + k)
             tpl_dd(k, 'Template')
@@ -1023,6 +1042,7 @@ class OrientController(object):
         sp = self.inputs.itemById('stack_prep')
         if sp is not None:
             sp.isVisible = dove
+            show_op_heading(self.inputs, 'prep', dove)
         tp = self.inputs.itemById('tpl_prep')
         if tp is not None:
             tp.isVisible = kind == nm.GRIP_DOVETAIL    # that template is for dovetail vise jaws
@@ -1192,7 +1212,7 @@ class OrientController(object):
             down = qo._DOWN[pose]
         xd = self._op_x_dir(key)
         try:
-            ax, ay, az = qo.face_axes(down, self._op_turn(key), o.apply(xd) if xd is not None else None)
+            ax, ay, az = qo.face_axes(down, qo.TURNS[self._op_turn(key)], o.apply(xd) if xd is not None else None)
         except ValueError as ex:
             raise ValueError('{}; pick an edge that lies across'.format(ex))
         return down, ax, ay, az
@@ -1227,7 +1247,7 @@ class OrientController(object):
                 if pose == qo.POSE_FACE or self._op_x_dir(k) is not None:
                     width = self._measured_pose(k, o, lo)[4]
                 else:
-                    width = qo.held_pose(lo, hi, pose, self._op_turn(k))[4]
+                    width = qo.held_pose(lo, hi, pose, qo.TURNS[self._op_turn(k)])[4]
             except ValueError:
                 continue                               # no face picked yet: _op_problems says so
             clamp, unsure = self.lib.clamp_range(st), self.lib.range_note(st) is not None
@@ -1248,7 +1268,7 @@ class OrientController(object):
         return errors
 
     def _op_turn(self, key):
-        """Turn, as quarter turns (0-3)."""
+        """Turn, as quarter turns (0-3). held_pose and face_axes take degrees: qo.TURNS[...]."""
         inp = self.inputs.itemById(key + '_turn')
         item = inp.selectedItem if inp else None
         return qo.turn_from_label(item.name) if item else 0
@@ -1263,6 +1283,7 @@ class OrientController(object):
         for n in range(2, qo.MAX_OPS + 1):
             k = qo.key(n)
             on = n <= count
+            show_op_heading(i, k, on)
             for fid in ('stack_' + k, k + '_pose', k + '_xedge', k + '_turn', k + '_wcs', k + '_offset'):
                 i.itemById(fid).isVisible = on
             i.itemById(k + '_face').isVisible = on and self._op_pose(k) == qo.POSE_FACE
@@ -1715,7 +1736,7 @@ class OrientController(object):
             if pose == qo.POSE_FACE or self._op_x_dir(key) is not None:
                 point, ax, ay, az, width = self._measured_pose(key, o, part_lo)
             else:
-                point, ax, ay, az, width = qo.held_pose(part_lo, part_hi, pose, self._op_turn(key))
+                point, ax, ay, az, width = qo.held_pose(part_lo, part_hi, pose, qo.TURNS[self._op_turn(key)])
             width = self._op_value(key, '_grip') or width
             held = X.held_frame(S, point, ax, ay, az)
             if pose != qo.POSE_TOP or self._op_turn(key) or self._op_x_dir(key) is not None:
@@ -2120,6 +2141,8 @@ class OrientController(object):
 
     def refresh(self):
         """Update the Result readout for the current inputs."""
+        if self._building:
+            return
         try:
             self._readout(self.compute(strict=False))
         except Exception as ex:
@@ -2181,6 +2204,10 @@ class OrientController(object):
                 _ui().messageBox('Nothing was built.\n\n{}'.format(ex), 'QuickStack')
                 return
             raise
+        # Fusion can ask for the inputs to be checked again while this runs. By then the part has moved and
+        # let go of the picked face, so measuring it again would give OP 2 and later the wrong size.
+        self._building = True
+        measured = (self._last_o, self._last_extents)
         # Read the picked faces and edges now, before anything moves (see _op_pick).
         self._picks_frozen = {(k, kind): self._op_pick(k, kind) for k in qo.all_later_keys()
                               for kind in self._OP_PICKS}
@@ -2390,6 +2417,7 @@ class OrientController(object):
                              + stack_err + '\n' + saved_where + _retired_note(getattr(self, 'retired', [])), 'QuickStack')
             return
 
+        self._last_o, self._last_extents = measured
         extra_note = self._place_extra_stacks(design, plan, dv) if moved and not stack_err else ''
         extra_note += _retired_note(getattr(self, 'retired', []))
         # Read the dialog now: finish() may run after it has closed.
@@ -3481,6 +3509,9 @@ class _OrientCreated(adsk.core.CommandCreatedEventHandler):
                     # Invalid inputs make Fusion stop and undo the preview (the part snaps back
                     # to its imported orientation), so a stack that can't hold the stock does NOT
                     # invalidate here: the readout shows it and OK refuses to build.
+                    if ctl._building:
+                        a.areInputsValid = True
+                        return
                     try:
                         ctl.compute(strict=False)
                         a.areInputsValid = True

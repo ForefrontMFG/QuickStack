@@ -743,7 +743,9 @@ class _Controller(object):
         rest = i.addDropDownCommandInput('rest', 'Part rests', adsk.core.DropDownStyles.TextListDropDownStyle)
         for lab in (REST_FLOOR, REST_PARALLELS):
             rest.listItems.add(lab, lab == self.saved.get('rest', REST_FLOOR))
-        V('tool', 'Corner relief end mill', self.saved.get('tool_cm', 0.15875))
+        from . import defaults as qd
+        from .fusion_register import load_config
+        V('tool', 'Corner relief end mill', self.saved.get('tool_cm') or qd.get(load_config())['relief_tool_cm'])
         V('corner_cl', 'Relief clearance past part corners', self.saved.get('corner_cl_cm', 0.0254))
         V('fillet', 'Fillet where reliefs meet walls', self.saved.get('fillet_cm', 0.0254))
         V('opening', 'Jaw gap when cutting', self.gap).tooltip = (
