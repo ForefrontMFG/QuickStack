@@ -16,9 +16,9 @@ SETUP_KEYS = (('Prep', 'prep'), ('OP 1', 'op1'), ('OP2 Softjaws', 'softjaw')) + 
 # Job settings Orient uses for its defaults: OP 2 and later each have a stack, WCS, work offset and
 # the side the part sits on.
 CARRY = ('machine', 'machine_name', 'stack', 'stack_name', 'stack_prep', 'stock_spec',
-         'op1_grip', 'op1_offset', 'softjaw', 'dv_pct', 'op_count') + tuple(
+         'op1_grip', 'op1_offset', 'softjaw', 'dv_pct', 'op_count', 'prep_jaws', 'op1_jaws') + tuple(
     f.format(k) for k in qo.all_later_keys()
-    for f in ('stack_{}', '{}_wcs', '{}_offset', '{}_pose', '{}_turn'))
+    for f in ('stack_{}', '{}_wcs', '{}_offset', '{}_pose', '{}_turn', '{}_jaws'))
 
 PARENT_OPS = "Parent job's operations"
 

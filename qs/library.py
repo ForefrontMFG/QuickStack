@@ -99,13 +99,13 @@ def saved_shift(rec, key):
     return v if len(v) == 3 and any(v) else None
 
 
-def only_shifted(old_sig, new_sig):
-    """True when two stack signatures differ only in the job's shift."""
+def only_shifted(old_sig, new_sig, what='shift'):
+    """True when two stack signatures differ only in the job's shift (or in `what`, e.g. 'jaws')."""
     try:
         a, b = json.loads(old_sig), json.loads(new_sig)
     except (TypeError, ValueError):
         return False
-    differ = a.pop('shift', None) != b.pop('shift', None)
+    differ = a.pop(what, None) != b.pop(what, None)
     return differ and a == b
 
 

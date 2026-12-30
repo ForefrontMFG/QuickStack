@@ -235,6 +235,21 @@
         <p>On a stack tilted for an angled face, the WCS axes come from flat faces of that stack, as you'd pick them by hand. With no stack they come from a flat face or straight edge of the part.</p>
       </div>
     </details>
+    <details class="sub" id="orient-jaws" data-find="jaws reversed step seat number of jaws position per job chuck vise">
+      <summary>Jaws for this job: reversed, step, number of jaws</summary>
+      <div>
+        <p>You don't need a stack for every way of using the same vise or chuck. Under each op's <b>Stack</b>, change how its jaws are used for this job only. The rows start as the stack has them, and the stack in the library stays as it is.</p>
+        <ul>
+          <li><b>Jaws</b>: any registered jaws that fit that vise or chuck.</li>
+          <li><b>Jaw position</b>: which mounting position they are in.</li>
+          <li><b>Reversed jaws</b>: turned end for end.</li>
+          <li><b>Rests on</b>: the chuck face or a jaw step, or the jaw step or top of the jaw base on a vise. A chuck's list can change when the jaws are reversed.</li>
+          <li><b>Number of jaws</b>: on a chuck that runs more than one count.</li>
+        </ul>
+        <p>A row shows only when there is something to choose. The clamping range, the checks and <a href="#softjaws">Soft Jaws</a> follow what you pick. The stack's picture still shows the jaws as the stack has them.</p>
+        <p>Picking another stack starts the rows over from that stack. If soft jaws were already cut, run Soft Jaws again after a change.</p>
+      </div>
+    </details>
     <details class="sub" id="orient-shift" data-find="shift move raise part spacers parallels collet bar offset xyz">
       <summary>Adjust position: shift X, Y and Z</summary>
       <div>
@@ -290,7 +305,7 @@
         <ul>
           <li><b>Relative size box</b>: the part plus <b>Per side</b>, <b>Top</b> and <b>Bottom</b>. These start at the machine's numbers.</li>
           <li><b>Fixed size box</b>: exact X, Y and Z. It starts at the part's size rounded up to <b>Round to</b> (with the top stock and any dovetail in Z) and follows the part. Type your own size to keep it; type 0 to go back.</li>
-          <li><b>Relative / Fixed size cylinder</b>: bar, lying along X or standing.</li>
+          <li><b>Relative / Fixed size cylinder</b>: bar, standing on Z (how it starts) or lying along X. A round part gets its own diameter rounded up to <b>Round to</b>; any other shape gets the bar that holds its corners. <b>Radial</b> adds stock per side.</li>
           <li><b>From solid</b>: a casting or near-net body. Put it in its own component, not inside Part.</li>
         </ul>
       </div>

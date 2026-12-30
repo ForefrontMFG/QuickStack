@@ -16,6 +16,7 @@ import adsk.fusion
 from . import orient as om
 from . import dovetail as dt
 from . import names as nm
+from . import jaw_choice as jc
 from .library import (Library, stack_signature, with_shift, saved_shift, only_shifted, op2_wcs, wcs_choices, OP2_WCS_OLD,
                       WCS_LABELS, OP2_OFFSETS, op2_offset, WORK_OFFSETS, op1_offset, offset_label)
 from . import defaults as qd
@@ -147,6 +148,12 @@ class _NewJobCreated(adsk.core.CommandCreatedEventHandler):
             _handlers.extend(hs)
         except Exception:
             _ui().messageBox(traceback.format_exc(), 'QuickStack')
+
+
+# The jaw rows under each op's stack: input id ending -> what it picks (see jaw_choice).
+JAW_LISTS = (('_jw', 'urn'), ('_jp', 'position'), ('_js', 'seat'), ('_jn', 'count'))
+JAW_IDS = tuple(suffix for suffix, _ in JAW_LISTS) + ('_jr',)
+JOB_ONLY = '\nStarts as the stack has it. A change here is for this job only: the stack in the library stays as it is.'
 
 
 def add_op_heading(inputs, key, label):
@@ -728,9 +735,23 @@ class OrientController(object):
                              'Z': 'Plus is up (spacers or parallels under it), minus is down (a bar pushed '
                                   'into a collet).'}[ax_]
 
+        def jaw_inputs(k, what):
+            """How this job uses the stack's jaws. Each row shows only when there is a choice (_jaw_rows)."""
+            i.addDropDownCommandInput(k + '_jw', 'Jaws', dd).tooltip = \
+                'Which jaws to use in {}, from the ones registered for this vise or chuck.{}'.format(what, JOB_ONLY)
+            i.addDropDownCommandInput(k + '_jp', 'Jaw position', dd).tooltip = \
+                'Which mounting position the jaws are in.' + JOB_ONLY
+            i.addBoolValueInput(k + '_jr', 'Reversed jaws', True, '', False).tooltip = \
+                'The jaws turned end for end.' + JOB_ONLY
+            i.addDropDownCommandInput(k + '_js', 'Rests on', dd).tooltip = \
+                'What {} sits on in the jaws.{}'.format('the block' if k in ('prep', 'op1') else 'the part', JOB_ONLY)
+            i.addDropDownCommandInput(k + '_jn', 'Number of jaws', dd).tooltip = \
+                'How many jaws the chuck runs.' + JOB_ONLY
+
         add_op_heading(i, 'prep', 'Prep')
         i.addDropDownCommandInput('stack_prep', 'Stack', dd).tooltip = 'Prep stack (holds the raw block)'
         fusion_pictures.add_input(i, 'pic_prep')
+        jaw_inputs('prep', 'Prep')
         prep_ops = self.seeded and (self.last_rec.get('ops') or {}).get('prep')
         pt = i.addDropDownCommandInput('tpl_prep', 'Template', dd)
         self._prep_items = {}
@@ -752,6 +773,7 @@ class OrientController(object):
         add_op_heading(i, 'op1', 'OP 1')
         i.addDropDownCommandInput('stack', 'Stack', dd).tooltip = 'OP 1 stack'
         fusion_pictures.add_input(i, 'pic_op1')
+        jaw_inputs('op1', 'OP 1')
         tpl_dd('op1', 'Template')
         o1 = i.addDropDownCommandInput('op1_offset', 'Offset', dd)
         op1_off = qd.op1_offset_start(self.last_rec, self.built, self._machine())
@@ -783,6 +805,7 @@ class OrientController(object):
             i.addDropDownCommandInput('stack_' + k, 'Stack', dd).tooltip = \
                 '{} stack (holds the part on the side picked below)'.format(qo.name(n))
             fusion_pictures.add_input(i, 'pic_' + k)
+            jaw_inputs(k, qo.name(n))
             tpl_dd(k, 'Template')
             if n == 2:
                 tpl_dd('softjaw', 'Jaw cut').tooltip = (
@@ -871,8 +894,8 @@ class OrientController(object):
         for key, label in om.MODE_LABELS:
             sm.listItems.add(label, key == start_mode)
         ax = g.addDropDownCommandInput('cyl_axis', 'Axis', dd)
-        ax.listItems.add(AXIS_LABELS[om.AXIS_X], True)
-        ax.listItems.add(AXIS_LABELS[om.AXIS_Z], False)
+        for key in (om.AXIS_Z, om.AXIS_X):
+            ax.listItems.add(AXIS_LABELS[key], key == om.AXIS_Z)
         V = lambda key, label: g.addValueInput(key, label, units, adsk.core.ValueInput.createByReal(0.0))
         V('fx', 'Stock X'); V('fy', 'Stock Y'); V('fz', 'Stock Z')
         V('cdia', 'Diameter'); V('clen', 'Length')
@@ -955,7 +978,8 @@ class OrientController(object):
             for k in range(i.itemById('stock_mode').listItems.count):
                 item = i.itemById('stock_mode').listItems.item(k)
                 item.isSelected = item.name == label
-        if spec.get('axis') in AXIS_LABELS:
+        # Every job saves an axis; it was only the user's pick if the stock was a cylinder.
+        if spec.get('axis') in AXIS_LABELS and spec.get('mode') in (om.MODE_REL_CYL, om.MODE_FIX_CYL):
             for k in range(i.itemById('cyl_axis').listItems.count):
                 item = i.itemById('cyl_axis').listItems.item(k)
                 item.isSelected = item.name == AXIS_LABELS[spec['axis']]
@@ -1050,11 +1074,12 @@ class OrientController(object):
         self._pictures()
 
     def _shift_visibility(self):
-        """Adjust position under each op that has a stack; its X, Y and Z while it's ticked. Not on a
+        """The jaw rows, and Adjust position, under each op that has a stack; its X, Y and Z while it's ticked. Not on a
         dovetail fixture: the dovetail and pin decide where that block sits."""
         i = self.inputs
         later = [k for _, k in self._later()]
         for k in ['prep', 'op1'] + qo.all_later_keys():
+            self._jaw_rows(k, k == 'op1' or (i.itemById('stack_prep').isVisible if k == 'prep' else k in later))
             box = i.itemById(k + '_adj')
             if box is None:
                 continue
@@ -1220,6 +1245,10 @@ class OrientController(object):
     def _op_problems(self, o):
         """'OP n: what to fix' for each op whose face or X along can't be used."""
         out = []
+        for k in ['op1'] + [k_ for _, k_ in self._later()]:
+            own = self._library_stack(k)
+            if self._jaw_change(k, own):               # the library checked the stack's own jaws, not these
+                out.extend('{}: {}'.format(qo.name(qo.number(k)), p) for p in self.lib.check_stack(self._extra_stack(k)))
         for n, k in self._later():
             try:
                 self._op_axes(k, o)
@@ -1328,6 +1357,7 @@ class OrientController(object):
         pick = by_id or (self.last_stack if self.last_stack in self.stacks else default or labels[0])
         for lab in labels:
             dd.listItems.add(lab, lab == pick)
+        self._start_jaws('op1')
 
     def _load_extra_stacks(self):
         """Prep and OP 2 .. OP 6 stacks: any machine's stack, this machine's first."""
@@ -1347,6 +1377,7 @@ class OrientController(object):
             dd.listItems.clear()
             for lab in labels:
                 dd.listItems.add(lab, lab == want)
+            self._start_jaws(key)
 
     def _follow_wcs(self):
         """Each later op's WCS starts at the default of the machine its stack is on (no stack: the
@@ -1364,13 +1395,88 @@ class OrientController(object):
                 for k in wcs_choices(want, OP2_WCS_OLD):
                     items.add(WCS_LABELS[k], k == want)
 
+    def _library_stack(self, key):
+        """The op's stack as it is in the library."""
+        item = self.inputs.itemById('stack' if key == 'op1' else 'stack_' + key).selectedItem
+        return (self.stacks if key == 'op1' else self.all_stacks).get(item.name) if item else None
+
     def _extra_stack(self, key):
-        item = self.inputs.itemById('stack_' + key).selectedItem
-        return self.all_stacks.get(item.name) if item else None
+        """The op's stack as this job uses it: with the jaws picked under it."""
+        st = self._library_stack(key)
+        return jc.with_jaws(st, self._jaw_change(key, st))
 
     def _stack(self):
-        item = self.inputs.itemById('stack').selectedItem
-        return self.stacks.get(item.name) if item else None
+        return self._extra_stack('op1')
+
+    def _jaw_change(self, key, st):
+        """What this job changes from the stack's jaws (see jaw_choice), or None."""
+        sid, now = self.__dict__.setdefault('_jaw_now', {}).get(key, (None, None))
+        return jc.changes(self.lib, st, now) if st and now and sid == st.get('id') else None
+
+    def _start_jaws(self, key):
+        """Fill the op's jaw rows for its stack: as saved with the job, else as the stack has them."""
+        st = self._library_stack(key)
+        now = jc.settle(self.lib, st, (jc.with_jaws(st, jc.saved(self.last_rec, key, st)) or {}).get('jaws')) if st else None
+        self.__dict__.setdefault('_jaw_now', {})[key] = ((st or {}).get('id'), now)
+        self._fill_jaws(key)
+
+    def _fill_jaws(self, key):
+        """The rows' lists for what is picked now. A jaw or Reversed changes the steps on offer."""
+        i = self.inputs
+        if i.itemById(key + '_jw') is None:
+            return
+        now = self._jaw_now[key][1]
+        opts = jc.options(self.lib, self._library_stack(key), now)
+        self.__dict__.setdefault('_jaw_opts', {})[key] = opts
+        self._filling_jaws = True                      # not the user's own picks
+        try:
+            for suffix, what in JAW_LISTS:
+                items, rows = i.itemById(key + suffix).listItems, opts.get(what, [])
+                labels = [label for _, label in rows]
+                # Never rebuild a list whose choices are the same: it may be the one the user just
+                # picked in, and Fusion's event then holds an item that is gone.
+                if self.__dict__.setdefault('_jaw_labels', {}).get(key + suffix) != labels:
+                    self._jaw_labels[key + suffix] = labels
+                    items.clear()
+                    for value, label in rows:
+                        items.add(label, value == now[what])
+                    continue
+                for k, (value, _) in enumerate(rows):
+                    if value == now[what] and not items.item(k).isSelected:
+                        items.item(k).isSelected = True
+            i.itemById(key + '_jr').value = bool(now and now['reversed'])
+        finally:
+            self._filling_jaws = False
+
+    def _jaws_picked(self, key):
+        """The user changed one of the op's jaw rows."""
+        if self.__dict__.get('_filling_jaws') or not self._jaw_now.get(key, (None, None))[1]:
+            return
+        i, (sid, now) = self.inputs, self._jaw_now[key]
+        want = dict(now, reversed=bool(i.itemById(key + '_jr').value))
+        for suffix, what in JAW_LISTS:
+            try:
+                item = i.itemById(key + suffix).selectedItem
+                name = item.name if item is not None else None
+            except RuntimeError:                       # a list that was just rebuilt: keep what it had
+                name = None
+            got = [v for v, label in self._jaw_opts[key].get(what, []) if label == name]
+            if got:
+                want[what] = got[0]
+        settled = jc.settle(self.lib, self._library_stack(key), want)
+        if settled == now:
+            return
+        self._jaw_now[key] = (sid, settled)
+        self._fill_jaws(key)
+        self._manual.discard(key + '_gap')             # other jaws open differently: pick the gap again
+
+    def _jaw_rows(self, key, on):
+        """Show the op's jaw rows that have something to choose."""
+        opts = self.__dict__.get('_jaw_opts', {}).get(key, {})
+        for suffix, what in JAW_LISTS + (('_jr', 'reversed'),):
+            inp = self.inputs.itemById(key + suffix)
+            if inp is not None:
+                inp.isVisible = bool(on) and len(opts.get(what, [])) > 1
 
     def _machine(self):
         item = self.inputs.itemById('machine').selectedItem
@@ -1576,6 +1682,34 @@ class OrientController(object):
             raise ValueError('The part has no solid bodies.')
         return om.extents(o.apply(c) for c in corners)
 
+    def _surface_points(self):
+        """Points on the part's surface in part space (cm), read once per dialog. [] if Fusion can't."""
+        if self.__dict__.get('_surface') is None:
+            out = []
+            try:
+                m = self._to_part_space().asArray()
+                for body in self._bodies():
+                    calc = body.meshManager.createMeshCalculator()
+                    calc.surfaceTolerance = om.ROUND_TOL
+                    v = list(calc.calculate().nodeCoordinatesAsDouble)
+                    out.extend(tuple(m[r] * x + m[r + 1] * y + m[r + 2] * z + m[r + 3] for r in (0, 4, 8))
+                               for x, y, z in zip(v[0::3], v[1::3], v[2::3]))
+            except Exception:
+                out = []
+            self._surface = out
+        return self._surface
+
+    def _bar_needed(self, lo, hi):
+        """The bar diameter the part needs, or None (not bar stock, or it couldn't be measured)."""
+        if self._mode() not in (om.MODE_REL_CYL, om.MODE_FIX_CYL):
+            return None
+        o, axis = self._last_o, self._axis()
+        key = (o.rows, axis, tuple(lo), tuple(hi))
+        if self.__dict__.get('_bar_key') != key:
+            self._bar_key = key
+            self._bar_d = om.bar_needed([o.apply(p) for p in self._surface_points()], lo, hi, axis)
+        return self._bar_d
+
     @staticmethod
     def _under_part(grip):
         """Stock the jaws need below the part: one dovetail depth for a dovetail, or for flat stock
@@ -1590,7 +1724,7 @@ class OrientController(object):
         """Fixed size: fields the user hasn't typed in show the part's size rounded up to Round to."""
         mode, i = self._mode(), self.inputs
         start = om.fixed_start(lo, hi, mode, self._axis(), top=max(0.0, i.itemById('top').value),
-                               under=self._under_part(grip), round_to=max(0.0, i.itemById('round').value))
+                               under=self._under_part(grip), round_to=max(0.0, i.itemById('round').value), need_d=self._bar_needed(lo, hi))
         for key, val in start.items():
             inp = i.itemById(key)
             if key in self._manual and inp.value > 0:
@@ -1632,7 +1766,7 @@ class OrientController(object):
             return om.plan_cylinder(lo, hi, self._axis(), radial=val('radial'), ends=val('ends'),
                                     top=val('top'), bottom=val('bottom'), round_to=val('round'),
                                     diameter=val('cdia') if fixed else None,
-                                    length=val('clen') if fixed else None)
+                                    length=val('clen') if fixed else None, need_d=self._bar_needed(lo, hi))
         body = self._solid()
         if body is None:
             raise ValueError('Pick the stock body.')
@@ -1829,6 +1963,9 @@ class OrientController(object):
             sig = stack_signature(st, self.lib.item(st.get('fixture')))
             soft = jaw is not None and jaw['kind'] == nm.SOFT_JAW
             edited = same and old_sigs.get(key) is not None and old_sigs[key] != sig
+            # Jaws picked in this job, now or last time (not an edit to the stack in the library).
+            own_jaws = jc.saved(self.last_rec, key, st) or \
+                st.get('jaws') != (self.lib.stacks.get(st.get('id')) or st).get('jaws')
             if same and old_sigs.get(key) is None:
                 # Placed before 0.43.3: no record of how the stack was then. Laying it out again is
                 # what OP 1 does every time; cut soft jaws and two-vise stacks would lose their place
@@ -1855,7 +1992,8 @@ class OrientController(object):
                             self.turned.add(key)
                         notes.append('{} stack "{}" {}.{}'.format(
                             label, st['name'], 'moved to the position set here'
-                            if only_shifted(old_sigs.get(key), sig) else 'set as it is in the library now', ' Run Soft Jaws again: the jaws moved.' if soft else ''))
+                            if only_shifted(old_sigs.get(key), sig) else 'set again with its jaws as they are now'
+                            if own_jaws and only_shifted(old_sigs.get(key), sig, 'jaws') else 'set as it is in the library now', ' Run Soft Jaws again: the jaws moved.' if soft else ''))
                         continue
                 except Exception as ex:
                     disturbed = True
@@ -1919,7 +2057,8 @@ class OrientController(object):
                     if key in old_held and not disturbed:
                         self.held_frames[key] = old_held[key]
                     if key in old_ids:
-                        self.extra_placed[key] = self.lib.stacks.get(old_ids[key]) or {'id': old_ids[key]}
+                        was = self.lib.stacks.get(old_ids[key])
+                        self.extra_placed[key] = jc.with_jaws(was, jc.saved(self.last_rec, key, was)) or {'id': old_ids[key]}
                     if key in old_w and not disturbed:
                         self.widths[key] = old_w[key]
                     if key in old_sigs and not disturbed:
@@ -2022,6 +2161,11 @@ class OrientController(object):
             if self._op_shift(k):
                 lines.append('{} shifted {}'.format('Prep' if k == 'prep' else qo.name(qo.number(k)),
                                                     self._shift_text(self._op_shift(k))))
+        for k in (['prep'] if dv else []) + ['op1'] + [k_ for _, k_ in self._later()]:
+            own = self._library_stack(k)
+            if self._jaw_change(k, own):
+                lines.append('{} jaws for this job: {}'.format('Prep' if k == 'prep' else qo.name(qo.number(k)),
+                                                               jc.text(self.lib, own, self._jaw_change(k, own))))
         for k, gap in getattr(self, 'gaps', {}).items():
             lines.append('{} jaw gap {}'.format(qo.name(qo.number(k)), self._fmt(gap)))
         used = [s for s in [st] + [self._extra_stack(k) for _, k in self._later()] if s]
@@ -2103,10 +2247,17 @@ class OrientController(object):
                 self._manual.add(inp.id)
             if inp.id == 'op1_offset':
                 self._follow_offsets()
+        elif inp.id[-3:] in JAW_IDS:
+            self._jaws_picked(inp.id[:-3])
+            self._dv_visibility()                      # dovetail jaws: Grip, DT % and Prep
+            self._tpl_visibility()                     # soft jaws: Jaw gap and Jaw cut
         elif inp.id in ('stack', 'op1grip'):
+            if inp.id == 'stack':
+                self._start_jaws('op1')
             self._dv_visibility()
         elif inp.id == 'op_count' or inp.id.endswith('_pose') or (inp.id.startswith('stack_') and inp.id != 'stack'):
             if inp.id.startswith('stack_'):            # another stack opens differently: pick the gap again
+                self._start_jaws(inp.id[len('stack_'):])
                 self._manual.discard(inp.id[len('stack_'):] + '_gap')
                 self._follow_wcs()                     # it may be on another machine
             self._tpl_visibility()
@@ -2338,6 +2489,7 @@ class OrientController(object):
                             k + '_gap_set': k in self.gaps and k + '_gap' in self._manual})
         for k in ['prep', 'op1'] + qo.all_later_keys():
             job[k + '_shift'] = list(self._op_shift(k) or []) or None
+            job[k + '_jaws'] = self._jaw_change(k, self._library_stack(k))
         # Keep what other commands saved on the job (Soft Jaws' depth, tool and gap).
         try:
             prev = json.loads(design.attributes.itemByName(ATTR, 'job').value)

@@ -28,6 +28,7 @@ from . import names as nm
 from . import ops as qo
 from . import softjaw as SJ
 from . import trail
+from . import jaw_choice as jc
 from .library import Library, softjaw_zero, with_shift, saved_shift
 from .fusion_register import library_path, open_library, active_design
 
@@ -705,7 +706,9 @@ class _Controller(object):
         self.design = active_design()
         self.lib = open_library()
         job = _job(self.design) if self.design else {}
-        self.stack = with_shift(self.lib.stacks.get(job.get('stack_op2')), saved_shift(job, 'op2'))
+        base = self.lib.stacks.get(job.get('stack_op2'))
+        # With the jaws picked for this job in Orient Part, not just the stack's own.
+        self.stack = with_shift(jc.with_jaws(base, jc.saved(job, 'op2', base)), saved_shift(job, 'op2'))
         self.jaw = self.lib.item(self.stack['jaws']['urn']) if self.stack and self.stack.get('jaws') else None
         self.held = _held(self.design) if self.design else None
         self.saved = job.get('softjaw') or {}
@@ -725,7 +728,8 @@ class _Controller(object):
         if not self.stack:
             return 'This job has no OP 2 stack. Pick one in Orient Part first.'
         if self.jaw is None or self.jaw['kind'] != nm.SOFT_JAW:
-            return 'The OP 2 stack "{}" does not use soft jaw blanks.'.format(self.stack['name'])
+            return ('OP 2 on the stack "{}" does not use soft jaw blanks in this job. Pick them in Orient Part '
+                    'first.'.format(self.stack['name']))
         if not self.held:
             return 'Run Orient Part once with this OP 2 stack, then Soft Jaws.'
         return None

@@ -156,6 +156,7 @@ class OrientStacks(FusionStandIn):
         got = []
         items = types.SimpleNamespace(clear=lambda: None, add=lambda text, sel: got.append(text) if sel else None)
         ctl.inputs = types.SimpleNamespace(itemById=lambda _id: types.SimpleNamespace(listItems=items))
+        ctl._start_jaws = lambda key: None
         ctl._load_stacks()
         self.assertEqual(len(got), 1)
         return got[0]

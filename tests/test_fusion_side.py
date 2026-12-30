@@ -272,7 +272,7 @@ class FusionSide(unittest.TestCase):
 
     # ------------------------------------------------------------ OP 2+ and Prep stacks
 
-    def orient(self, edit=None, sigs='same', soft=False, limits=None, sizes=None, shift=None, was_shift=None, across=0.0):
+    def orient(self, edit=None, sigs='same', soft=False, limits=None, sizes=None, shift=None, was_shift=None, across=0.0, in_library=None):
         """Orient again with the OP 2 stack `edit`ed since; returns (what was done, notes, record)."""
         from qs import names as nm, xform as X, ops
         from qs.library import stack_signature
@@ -283,7 +283,7 @@ class FusionSide(unittest.TestCase):
         was = stack_signature(dict(st, shift=was_shift), item['v'])
         st.update(edit or {})
         c = object.__new__(J.OrientController)
-        c.lib = MagicMock(stacks={})
+        c.lib = MagicMock(stacks={'s2': dict(st, jaws=in_library)} if in_library else {})
         c.lib.item.side_effect = item.get
         c.lib.clamp_range.return_value = limits
         c._extra_stack = lambda k: st if k == 'op2' else None
@@ -325,6 +325,13 @@ class FusionSide(unittest.TestCase):
         self.assertEqual(self.orient(shift=(-3.0, 0, -0.165), was_shift=(-3.0, 0, -0.165))[0], [])   # same: left alone
         self.assertEqual(self.orient(was_shift=(-3.0, 0, 0))[0], ['reposition_stack'])               # unticked: back
         self.assertIn('Run Soft Jaws again', self.orient(shift=(1, 0, 0), soft=True)[1])
+
+    def test_jaws_picked_for_the_job_lay_the_stack_out_again(self):
+        turned = {'urn': 'j', 'position': 'A', 'reversed': True}
+        done, notes, recorded = self.orient(edit={'jaws': turned}, in_library={'urn': 'j', 'position': 'A', 'reversed': False})
+        self.assertEqual((done, recorded), (['reposition_stack'], True))
+        self.assertIn('set again with its jaws as they are now', notes)
+        self.assertIn('as it is in the library now', self.orient(edit={'jaws': turned}, in_library=turned)[1])
 
     def test_adjust_position_says_when_the_jaws_no_longer_meet_the_part(self):
         self.assertIn('10.00 mm across the jaws', self.orient(shift=(0, 1.0, 0), across=1.0)[1])
