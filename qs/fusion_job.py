@@ -17,6 +17,7 @@ from . import orient as om
 from . import dovetail as dt
 from . import names as nm
 from . import jaw_choice as jc
+from . import moves
 from .library import (Library, stack_signature, with_shift, saved_shift, only_shifted, op2_wcs, wcs_choices, OP2_WCS_OLD,
                       WCS_LABELS, OP2_OFFSETS, op2_offset, WORK_OFFSETS, op1_offset, offset_label)
 from . import defaults as qd
@@ -645,6 +646,9 @@ class OrientController(object):
         if last:
             try:
                 self.last_rec = json.loads(last.value)
+                if self.built:                          # with the parameters as they are now
+                    from . import fusion_move
+                    self.last_rec = fusion_move.records(self.design)[0] or self.last_rec
                 last_machine = self.last_rec.get('machine_name')
                 # By id first: a machine renamed in Library is still the one.
                 by_id = next((n for n in names if self.machines[n].get('id') == self.last_rec.get('machine')),
@@ -2084,6 +2088,29 @@ class OrientController(object):
             {k: v.get('id') for k, v in self.extra_placed.items()}))
         design.attributes.add(ATTR, 'extra_widths', json.dumps(self.widths))
         design.attributes.add(ATTR, 'extra_sigs', json.dumps(self.sigs))
+        return ('\n' + '\n'.join(notes)) if notes else ''
+
+    def _link_parameters(self, design, op1):
+        """Each op with a stack gets X, Y and Z parameters that move it later. Returns lines for the message."""
+        from . import fusion_move, fusion_stack
+        shifts, bases, notes = {}, {}, []
+        if op1 and self._grip()['type'] != nm.GRIP_FIXTURE:     # a dovetail and its pin place that block
+            shifts['op1'] = self._op_shift('op1')
+        for key, st in self.extra_placed.items():
+            if key not in self.widths or not st.get('fixture'):
+                continue                               # left out of place, or its stack is gone from the library
+            try:
+                turn = fusion_stack.held_turn(design, self.lib, st, self.widths[key], key, self.held_frames[key])
+            except Exception as ex:
+                trail.step('parameters: {} not read ({})'.format(key, ex))
+                turn = None
+            if turn is None:
+                notes.append('{} has no X, Y and Z parameters (two vises, or its files changed): use Adjust '
+                             'position.'.format('Prep' if key == 'prep' else qo.name(qo.number(key))))
+                continue
+            shifts[key], bases[key] = self._op_shift(key), turn
+        notes += fusion_move.link(design, shifts, bases)
+        self._recut = self.built and moves.recut(self.last_rec.get('softjaw'), self._op_shift('op2'))
         _save(design, 'QuickStack: Prep / OP 2+ stacks')
         return ('\n' + '\n'.join(notes)) if notes else ''
 
@@ -2179,6 +2206,8 @@ class OrientController(object):
         if getattr(self, 'op_error', None):
             lines.append('✖ ' + self.op_error)
         lines += ['⚠ ' + w for w in getattr(self, 'gap_warnings', [])]
+        if self.built and moves.recut(self.last_rec.get('softjaw'), self._op_shift('op2')):
+            lines.append('⚠ OP 2 has moved since its soft jaws were cut: run Soft Jaws again after Build.')
         problems = [ln for ln in lines if ln.startswith('✖') or
                     (ln.startswith('⚠') and not (msg and ln == '⚠ ' + msg))]
         self.inputs.itemById('readout').text = '\n'.join(ln for ln in lines if ln not in problems)
@@ -2415,6 +2444,8 @@ class OrientController(object):
                                  'Orient Part again, or pick another stack.'.format(cur_stack['name'], problem),
                                  'QuickStack')
                 return
+        from . import fusion_move
+        fusion_move.unlink(design)               # the stacks stay where the parameters put them
         trail.step('OK: freeing the stock from the OP 1 stack')
         if not self.op1_kept:
             # Different stack (or none): the old one is hidden, not deleted, while setups use it.
@@ -2579,6 +2610,7 @@ class OrientController(object):
 
         self._last_o, self._last_extents = measured
         extra_note = self._place_extra_stacks(design, plan, dv) if moved and not stack_err else ''
+        extra_note += self._link_parameters(design, bool(stack))
         extra_note += _retired_note(getattr(self, 'retired', []))
         # Read the dialog now: finish() may run after it has closed.
         op_count, op1_off = self._op_count(), self._op1_offset()
@@ -2665,6 +2697,13 @@ class OrientController(object):
                     named = fusion_setup.name_programs(design)
                 except Exception as ex:
                     named = ['Program numbers not filled in: {}'.format(ex)]
+                try:
+                    held = {k: placed.get(k) for k in ['prep'] + qo.all_later_keys()}
+                    held['op1'] = stack
+                    held['softjaw'] = held['op2'] if _soft_stack(self.lib, held['op2']) else None
+                    named += fusion_setup.write_workholding(design, self.lib, held)
+                except Exception as ex:
+                    named.append('⚠ Workholding not written in the setup notes: {}'.format(ex))
                 if named:
                     setup_note += '\n\n' + '\n'.join(named)
                 trail.step('OK: hiding rigging, saving')
@@ -2684,6 +2723,8 @@ class OrientController(object):
                 self._fmt(sx), self._fmt(sy), self._fmt(sz + getattr(dv, 'facing', 0.0)), machine['name'],
                 getattr(self, '_stock_how', '') + stack_note + extra_note, setup_note,
                 where), 'QuickStack')
+            if getattr(self, '_recut', False):         # on its own, so it isn't missed at the end of the list
+                _warn_recut('Run Soft Jaws again before you cut the jaws or post OP 2.')
 
         from . import fusion_setup as _fs
         if _fs.has_setups(_app()):
@@ -3626,11 +3667,31 @@ def _finish_stock(comp, occ, body):
 
 # ================================================================== wiring
 
+def _warn_recut(what_next):
+    _ui().messageBox('OP 2 has moved since its soft jaws were cut, so the pocket no longer matches the part.\n\n' +
+                     what_next, 'QuickStack: soft jaws', adsk.core.MessageBoxButtonTypes.OKButtonType,
+                     adsk.core.MessageBoxIconTypes.WarningIconType)
+
+
+def _moved_since_cut(design):
+    """Was OP 2 moved with its parameters (or Adjust position) after its soft jaws were cut?"""
+    from . import fusion_move
+    try:
+        last = design.attributes.itemByName(ATTR, 'job')
+        job = fusion_move.records(design)[0] if last else {}
+        return moves.recut(job.get('softjaw'), saved_shift(job, 'op2'))
+    except Exception as ex:
+        trail.step('soft jaw position not checked ({})'.format(ex))
+        return False
+
+
 class _OrientCreated(adsk.core.CommandCreatedEventHandler):
     adjust = False
 
     def notify(self, args):
         try:
+            if _moved_since_cut(_design()):       # before the dialog is made
+                _warn_recut('Check Adjust position here. After Build, run Soft Jaws again.')
             cmd = args.command
             ctl = OrientController(cmd, adjust=self.adjust)
             if not ctl.build():

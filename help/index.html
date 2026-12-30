@@ -250,7 +250,7 @@
         <p>Picking another stack starts the rows over from that stack. If soft jaws were already cut, run Soft Jaws again after a change.</p>
       </div>
     </details>
-    <details class="sub" id="orient-shift" data-find="shift move raise part spacers parallels collet bar offset xyz">
+    <details class="sub" id="orient-shift" data-find="shift move raise part spacers parallels collet bar offset xyz parameter parameters op1_x op2_x">
       <summary>Adjust position: shift X, Y and Z</summary>
       <div>
         <p>Every op with a stack has <b>Adjust position</b>, Prep and OP 1 too. Tick it to move what that op holds away from its usual place, for this job only.</p>
@@ -260,6 +260,14 @@
           <li>A zero on the plate stays where it is on the machine.</li>
           <li>On hard jaws a shift across the jaws takes the part off their middle: the message after Build says so. With soft jaws, run <a href="#softjaws">Soft Jaws</a> again after a shift.</li>
           <li>It isn't shown on a dovetail fixture in OP 1, where the dovetail and pin place the block.</li>
+        </ul>
+        <p><b>Move it after the job is built.</b> Build also makes these as parameters of the job: <b>OP1_X</b>, <b>OP1_Y</b>, <b>OP1_Z</b>, then <b>OP2_X</b> and so on for every op with a stack (<b>Prep_X</b> for Prep). Change them in <b>Modify &gt; Change Parameters</b> and the job moves right away, no Build needed.</p>
+        <ul>
+          <li>They are the same numbers as Adjust position. Open Orient Part and it shows what the parameters say; Build sets them to what it shows.</li>
+          <li>OP 1 moves the stock and part, and the later ops move with them. In Prep, OP 2 and later the vise or chuck moves instead, because the part is already in place.</li>
+          <li>Generate the toolpaths again after a change. The jaws don't open or close by themselves: if the part now needs another opening, run Orient Part and Build.</li>
+          <li>Soft jaws already cut keep their old pocket. Run <a href="#softjaws">Soft Jaws</a> again after changing OP 2. A message reminds you when you open Orient Part and again after Build, but not when you only change the parameter.</li>
+          <li>Older jobs get the parameters the next time you Build. A stack with two vises doesn't have them: use Adjust position.</li>
         </ul>
       </div>
     </details>
@@ -833,6 +841,7 @@
           <li><b>New Job</b> and <b>New From Job</b>: <b>Part from</b>.</li>
           <li><b>Orient Part</b>: <b>Face is</b>, <b>Setups</b> (how many ops a new job starts with), <b>OP 2 offset</b> and <b>Stock mode</b>. The WCS is set on each <a href="#machine-wcs">machine</a>.</li>
           <li><b>Orient Part: OP 1 jaw clearance</b>: the least room you want between the part and the top of the flat OP 1 jaws, for example .020". Orient Part <a href="#orient-build">warns</a> when there's less, on every job. It doesn't change the stock size. 0 (to start with) warns only when the part sits down between the jaws.</li>
+          <li id="settings-notes"><b>Workholding in setup notes</b>: Yes makes Build and <a href="#softjaws">Soft Jaws</a> write each op's stack, plate, vise or chuck and jaws in its setup's notes, with the jaws you picked for that job. A post that prints the setup notes then shows them at the top of the program. Your own notes stay below them. Don't edit QuickStack's lines: the next Build writes them again. No (to start with) takes them out at the next Build.</li>
           <li><b>Soft jaw relief end mill</b>: the <b>Corner relief end mill</b> <a href="#softjaws-dialog">Soft Jaws</a> starts with on a job whose jaws haven't been cut yet.</li>
           <li><b>Stacks and templates</b>: the stack and template a new job starts with in OP 1 and OP 2, the <b>Jaw cut</b> template for cutting the soft jaws, and the <b>Prep template</b> that cuts the dovetail: one from your template library, or a <code>.f3dhsm-template</code> file (<b>Choose template file…</b>). The OP 1 stack sets the machine too. OP 2's show once you set <b>Setups</b> to 2 or more, also on a job built with OP 1 only. <i>Last one I used</i> is the template from your last Build. Pick <b>(none)</b> to start new jobs without a template. OP 3 and up follow OP 2: the last one used, or none. New From Job uses the parent's stacks and its operations.</li>
           <li><b>Toolpaths: Generate</b>: see <a href="#toolpaths">Toolpaths</a>.</li>

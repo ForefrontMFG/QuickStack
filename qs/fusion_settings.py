@@ -175,6 +175,10 @@ class _Controller(object):
              'Operations copied by New From Job are never generated: they need re-picking first.')
         g.addTextBoxCommandInput('def_gen_note', '', 'Every Build: only toolpaths that have never been '
                                                      'generated. Regenerate out-of-date ones yourself.', 2, True)
+        g = section('notes', 'Setup notes')
+        drop(g, 'setup_notes', 'Workholding in setup notes', list(qd.NOTES_LABELS), d['setup_notes'],
+             'Orient Part and Soft Jaws write the stack, plate, vise or chuck and jaws in each setup\'s notes, so '
+             'a post that prints the notes puts them at the top of the program. Your own notes are kept.')
         g = section('milling', 'Milling > Setup buttons')
         g.addTextBoxCommandInput('def_mill_note', '', 'QuickStack buttons to show in Manufacture, on the Milling '
                                                       'tab, next to New Setup. All of them stay on the '

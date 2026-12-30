@@ -1599,6 +1599,45 @@ def name_programs(design, only=None):
     return notes + ([warn] if warn else [])
 
 
+def write_workholding(design, lib, stacks):
+    """Each setup's workholding in its notes (setup_notes.py). stacks: {slot: the stack as this job uses it,
+    or None}; a setup whose slot isn't in it is left alone. Turned off in Settings: QuickStack's lines are
+    taken out again. Returns notes for the message."""
+    import json
+    from . import defaults as qd
+    from . import setup_notes as N
+    from .newfrom import key_for
+    from .fusion_register import load_config
+    on = qd.setup_notes(load_config())
+    done = design.attributes.itemByName('QuickStack', 'setup_notes')
+    try:
+        last = json.loads(done.value)
+    except (AttributeError, TypeError, ValueError):
+        last = {}
+    if not on and not last:
+        return []
+    cam, out = _cam_product(design.parentDocument), []
+    for setup in (cam.setups if cam else []):
+        slot = key_for(setup.name)
+        if slot not in stacks:
+            continue
+        want = N.lines(lib, stacks[slot]) if on else []
+        try:
+            new = N.merge(setup.notes or '', want, last.get(slot))
+            if new is not None:
+                setup.notes = new
+                if (setup.notes or '').split() != new.split():
+                    raise RuntimeError('Fusion kept ' + repr(setup.notes))
+            last[slot] = want
+        except Exception as ex:
+            clear_api_error(cam)
+            trail.step('setups: {} notes not set ({})'.format(setup.name, ex))
+            out.append('⚠ {}: the workholding in its setup notes was not updated. Check the notes before you '
+                       'post.'.format(setup.name))
+    design.attributes.add('QuickStack', 'setup_notes', json.dumps({k: v for k, v in last.items() if v}))
+    return out
+
+
 def build_softjaw_setup(design, zero=None):
     """Create the OP2 Softjaws setup (after OP 2 in the list) for cutting the jaws: model = the
     cut soft jaws, stock = their box, WCS = model box top center, or with `zero` (WCS choice, work

@@ -423,6 +423,7 @@ def place_held(res, held):
     targets = {k: (name, mul(T, w)) for k, (name, w) in res['targets'].items() if k != 'stock'}
     out = dict(res, occ=occ, targets=targets)
     out['held'] = held
+    out['base'] = T                                   # that op's machine axes, in the job
     return out
 
 

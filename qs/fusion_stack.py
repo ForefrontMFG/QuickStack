@@ -592,10 +592,9 @@ def placed_pieces(design, lib, stack, key='op1'):
     return occs
 
 
-def reposition_stack(design, lib, stack, stock_w, drop=0.0, key='op1', held=None):
-    """Move an already placed stack's pieces to where place_stack would put them for this
-    opening, keeping the very same occurrences and bodies (so setups using them stay valid).
-    Returns the layout, or None when the placed stack doesn't match (then rebuild instead)."""
+def _layout_placed(design, lib, stack, stock_w, drop, key, held):
+    """(layout, {role: piece}, {role: piece in the job}) for the stack already in the job, moving nothing.
+    None when the placed stack doesn't match."""
     occs = placed_pieces(design, lib, stack, key)
     if occs is None:
         return None
@@ -611,8 +610,23 @@ def reposition_stack(design, lib, stack, stock_w, drop=0.0, key='op1', held=None
                          stock_w, drop, frames_of(px['riser']) if riser else None,
                          frames_of(px['carriage2']) if 'carriage2' in px else None,
                          frames_of(px['adapter']) if adapter else None)
-    if held is not None:
-        res = X.place_held(res, held)
+    return (X.place_held(res, held) if held is not None else res), occs, px
+
+
+def held_turn(design, lib, stack, stock_w, key, held):
+    """3x3 turn of a placed Prep / later stack's machine axes into the job's, or None (two vises)."""
+    got = _layout_placed(design, lib, stack, stock_w, 0.0, key, held)
+    return [row[:3] for row in got[0]['base'][:3]] if got else None
+
+
+def reposition_stack(design, lib, stack, stock_w, drop=0.0, key='op1', held=None):
+    """Move an already placed stack's pieces to where place_stack would put them for this
+    opening, keeping the very same occurrences and bodies (so setups using them stay valid).
+    Returns the layout, or None when the placed stack doesn't match (then rebuild instead)."""
+    got = _layout_placed(design, lib, stack, stock_w, drop, key, held)
+    if got is None:
+        return None
+    res, occs, px = got
     trail.step('stack {}: moving the placed pieces (no rebuild)'.format(key))
     root = design.rootComponent
     for j in list(root.joints):
