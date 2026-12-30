@@ -2285,7 +2285,9 @@ class OrientController(object):
         if self.built and only_moved and is_saved(design):
             trail.step('OK: not saving yet, only moved pieces')
             return NOT_SAVED_YET
-        return _save(design, note)
+        where = _save(design, note)
+        trail.step('OK: save finished')              # so the log shows how long it took
+        return where
 
     def _link_op1(self, design, stack, width):
         """OP 1's stock and jaws on their parameters, before the later stacks that follow the part. Returns lines
@@ -2319,8 +2321,6 @@ class OrientController(object):
             jaws[key] = fusion_stack.jaw_slides(design, self.lib, st, self.widths[key], key)
         notes += fusion_move.link(design, shifts, bases, op1, jaws)
         self._recut = self.built and moves.recut(self.last_rec.get('softjaw'), self._op_shift('op2'), self.gaps.get('op2'))
-        self._save_so_far(design, 'QuickStack: Prep / OP 2+ stacks',
-                          all(self.kept.get(k) for k in self.extra_placed))
         return ('\n' + '\n'.join(notes)) if notes else ''
 
     def _fits_hint(self, stock_w, ratio, round_=False):
@@ -2775,8 +2775,6 @@ class OrientController(object):
         except Exception as ex:
             trail.step('templates: choices not saved ({})'.format(ex))
 
-        trail.step('OK: saving')
-        saved_where = self._save_so_far(design, 'QuickStack: oriented', self.op1_kept)
         stack_note, stack_err = '', None
         if stack and moved:
             if not getattr(dv, 'on_fixture', False):       # there the block moves, not where it's held
@@ -2823,8 +2821,6 @@ class OrientController(object):
                     self._op1_linked = True
                 else:
                     stack_note += self._link_op1(design, stack, self._grip_width(plan, dv))
-                trail.step('OK: saving after the stack')
-                self._save_so_far(design, 'QuickStack: stack placed', self.op1_kept)
             except Exception as ex:
                 from . import __version__
                 stack_err = '{}\n\nQuickStack {}, last step: {}'.format(ex, __version__, trail.LAST[0])
@@ -2833,17 +2829,21 @@ class OrientController(object):
             _ui().messageBox(
                 'The stock was built, but the part did not end up where the preview put it.\n'
                 'Details (for the log):\n\n{}\nwanted  {}\nactual  {}'.format(
-                    err or '', _fmt_matrix(m), _fmt_matrix(self.part.transform2)),
+                    err or '', _fmt_matrix(m), _fmt_matrix(self.part.transform2)) + '\n' + NOT_SAVED_YET,
                 'QuickStack')
             return
         if stack_err:
             _ui().messageBox('Part and stock are placed, but the stack failed:\n\n'
-                             + stack_err + '\n' + saved_where, 'QuickStack')
+                             + stack_err + '\n' + NOT_SAVED_YET, 'QuickStack')
             return
 
         self._last_o, self._last_extents = measured
         extra_note = self._place_extra_stacks(design, plan, dv) if moved and not stack_err else ''
         extra_note += self._link_parameters(design, self._op1_linked)
+        # One save for the stock and every stack, before the setups: making those has crashed Fusion.
+        trail.step('OK: saving before the setups')
+        saved_where = self._save_so_far(design, 'QuickStack: stock and stacks', self.op1_kept and
+                                        all(self.kept.get(k) for k in self.extra_placed))
         # Read the dialog now: finish() may run after it has closed.
         op_count, op1_off = self._op_count(), self._op1_offset()
         op_choices = [(n, k, self._op_wcs(k), self._op_offset(k),
@@ -2958,6 +2958,7 @@ class OrientController(object):
                     if first:
                         fusion_setup.activate_op(first)
                 where = _save(design, 'QuickStack: setups')
+                trail.step('OK: save finished')
                 _center_view(design)
                 trail.step('OK: done')
             except Exception as ex:
