@@ -324,6 +324,21 @@ def _target(design, role, world, key='op1'):
     return jo
 
 
+def _inside(occ):
+    """[(name, where it sits inside occ)] for every component in occ, at any level."""
+    home, out, todo = X.inv(_m4(occ.transform2)), [], list(occ.childOccurrences)
+    while todo:
+        o = todo.pop(0)
+        out.append((o.name, X.mul(home, _m4(o.transform2))))
+        todo.extend(o.childOccurrences)
+    return out
+
+
+def _left_behind(before, after):
+    """Names of the components that did not move along with the piece they are in."""
+    return [name for (name, a), (_, b) in zip(before, after) if not X.close(a, b, 1e-3)]
+
+
 def _joint(design, role, occ, fm_name, target, want, key='op1'):
     """Rigid joint occ.fm_name -> target, trying flip/angle until occ lands at `want`."""
     trail.step('stack: jointing {} on {}'.format(role, fm_name))
@@ -334,6 +349,7 @@ def _joint(design, role, occ, fm_name, target, want, key='op1'):
     if native is None:
         raise RuntimeError('{} has no joint origin {}.'.format(occ.name, fm_name))
     one = native.createForAssemblyContext(occ)
+    inside = _inside(occ)
     _unground(occ)
     tried = []
     for flip in (False, True):
@@ -351,6 +367,12 @@ def _joint(design, role, occ, fm_name, target, want, key='op1'):
             got = _m4(occ.transform2)
             if X.close(got, want, 1e-3):
                 joint.name = _jname(key, role)
+                left = _left_behind(inside, _inside(occ))
+                if left:
+                    raise RuntimeError(
+                        '{} is not in place: {} stayed behind when it moved.\nOpen the fixture\'s file, '
+                        'right-click each one in the browser and choose Ground to Parent, then save it and '
+                        'Build again.'.format(occ.component.name, ', '.join(left)))
                 return
             tried.append('flip={} angle={} [{}]'.format(flip, ang, _health(joint)))
             joint.deleteMe()

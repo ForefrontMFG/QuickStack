@@ -2427,7 +2427,6 @@ class OrientController(object):
                                          self._op_x_dir(k)))
                       for n, k in self._later()]
 
-        from . import defaults as qd
         prep_choice = self._tpl_choices()['prep']
 
         def finish():

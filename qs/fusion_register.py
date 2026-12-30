@@ -163,19 +163,35 @@ def joint_origin_keys(design):
 
 
 def loose_occurrences(design):
-    """Top-level occurrences that will not move with the design (not grounded, no joint)."""
+    """Components that will not move with the design, at any level: not grounded, not jointed, and not
+    in a rigid group with one that is. Fusion leaves a loose component where it was, even one inside
+    a component that moves."""
     root = design.rootComponent
-    jointed = set()
-    for j in list(root.joints) + list(root.asBuiltJoints):
-        for side in ('occurrenceOne', 'occurrenceTwo'):
-            try:
-                occ = getattr(j, side)   # raises when that side is the root/ground
-            except Exception:
-                occ = None
-            if occ:
-                jointed.add(occ.name)
-    return [o.name for o in root.occurrences
-            if not o.isGrounded and not o.isGroundToParent and o.name not in jointed]
+    comps, seen, todo = [], set(), [root]
+    while todo:
+        comp = todo.pop(0)
+        if comp.id in seen:
+            continue
+        seen.add(comp.id)
+        comps.append(comp)
+        todo.extend(o.component for o in comp.occurrences)
+    held = set()
+    for comp in comps:
+        for j in list(comp.joints) + list(comp.asBuiltJoints):
+            for side in ('occurrenceOne', 'occurrenceTwo'):
+                try:
+                    occ = getattr(j, side)   # raises when that side is the component itself
+                except Exception:
+                    occ = None
+                if occ:
+                    held.add(occ.name)
+        held.update(o.name for o in comp.occurrences if o.isGrounded or o.isGroundToParent)
+    for comp in comps:
+        for g in comp.rigidGroups:
+            names = [o.name for o in g.occurrences]
+            if held.intersection(names):
+                held.update(names)
+    return [o.name for comp in comps for o in comp.occurrences if o.name not in held]
 
 
 def configuration_table(design):
@@ -535,7 +551,8 @@ def _problems(inputs, state):
                      'uses the machine\'s Jaws grip number.')
     loose = loose_occurrences(design)
     if loose:
-        errs.append('Not grounded (would stay behind when the fixture moves): ' + ', '.join(loose))
+        errs.append('Not grounded (would stay behind when the fixture moves): ' + ', '.join(loose) +
+                    '. Right-click each one in the browser and choose Ground to Parent, then save.')
     return errs, warns
 
 
