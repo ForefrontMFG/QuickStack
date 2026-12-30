@@ -17,12 +17,10 @@ class MachineWcs(unittest.TestCase):
         self.path = os.path.join(tempfile.mkdtemp(), 'lib.json')
         self.lib = Library(self.path)
 
-    def test_the_two_choices(self):
-        self.assertEqual([L.WCS_LABELS[k] for k in L.WCS_CHOICES], ['Table Top Center', 'Zero Point Top Center', 'Model Top Center'])
-        self.assertEqual(L.wcs_choices(L.WCS_PALLET, L.OP1_WCS_OLD), L.WCS_CHOICES)
-        # One already chosen in an older version stays in the list until another is picked.
-        self.assertIn(L.WCS_STOCK_TOP, L.wcs_choices(L.WCS_STOCK_TOP, L.OP1_WCS_OLD))
-        self.assertIn(L.WCS_MODEL_BOTTOM, L.wcs_choices(L.WCS_MODEL_BOTTOM, L.OP2_WCS_OLD))
+    def test_the_choices(self):
+        every_op = ['Table Top Center', 'Zero Point Top Center', 'Model Top Center', 'Model Bottom Center']
+        self.assertEqual([L.WCS_LABELS[k] for k in L.WCS_CHOICES], every_op)
+        self.assertEqual([L.WCS_LABELS[k] for k in L.OP1_WCS], every_op + ['Stock Top Center', 'Stock Bottom Center'])
 
     def test_new_machine_has_none_of_its_own(self):
         self.assertEqual(self.lib.save_machine('HMC')['wcs'], {'op1': None, 'op2': None})
@@ -55,8 +53,6 @@ class MachineWcs(unittest.TestCase):
         self.assertEqual(nm.without_ending('Bracket', ''), 'Bracket')
 
     def test_plate_zero_offset_and_soft_jaws_stay_on_the_machine(self):
-        self.assertEqual([L.WCS_LABELS[k] for k in L.WCS_CHOICES],
-                         ['Table Top Center', 'Zero Point Top Center', 'Model Top Center'])
         own = {'op1': 'plate_top', 'op2': 'plate_top', 'op1_offset': 4, 'softjaw': 'op1'}
         self.assertEqual(L.clean_wcs(own), own)
         self.assertEqual(L.op2_wcs('plate_top'), 'plate_top')              # a job's own choice
@@ -66,18 +62,18 @@ class MachineWcs(unittest.TestCase):
                          ('plate_top', 'plate_top'))
 
     def test_saved_and_reloaded(self):
-        self.lib.save_machine('MAM 42V', wcs={'op1': L.WCS_STOCK_BOTTOM})
-        self.lib.save()
-        again = Library(self.path)
-        again.load()
-        self.assertEqual(L.machine_wcs(again.machines['mam-42v']), L.WCS_STOCK_BOTTOM)
-        with open(self.path) as f:
-            self.assertEqual(json.load(f)['machines']['mam-42v']['wcs'], {'op1': 'stock_bottom', 'op2': None})
+        for op1 in L.OP1_WCS:
+            self.lib.save_machine('MAM 42V', machine_id='mam-42v', wcs={'op1': op1})
+            self.lib.save()
+            again = Library(self.path)
+            again.load()
+            self.assertEqual(L.machine_wcs(again.machines['mam-42v']), op1)
+            with open(self.path) as f:
+                self.assertEqual(json.load(f)['machines']['mam-42v']['wcs'], {'op1': op1, 'op2': None})
 
-    def test_unknown_or_op2_only_choice_falls_back(self):
-        for bad in ('somewhere', L.WCS_MODEL_BOTTOM):         # Model Bottom Center is OP 2 only
-            self.assertEqual(self.lib.save_machine('X' + bad, wcs={'op1': bad})['wcs'],
-                             {'op1': None, 'op2': None})
+    def test_unknown_or_op1_only_choice_falls_back(self):
+        self.assertEqual(self.lib.save_machine('X', wcs={'op1': 'somewhere', 'op2': L.WCS_STOCK_TOP})['wcs'],
+                         {'op1': None, 'op2': None})
 
     def test_rename_keeps_wcs(self):
         self.lib.save_machine('MAM', wcs={'op1': L.WCS_PALLET})
@@ -90,7 +86,8 @@ class MachineDecides(unittest.TestCase):
             for old in L.WCS_CHOICES:
                 m, cfg = {'wcs': {'op1': k, 'op2': k}}, {'defaults': {'op1_wcs': old, 'op2_wcs': old}}
                 self.assertEqual((D.op1_wcs(m, cfg), D.later_wcs(m, cfg)), (k, k))
-        self.assertEqual(D.op1_wcs({'wcs': {'op1': L.WCS_STOCK_TOP}}, {}), L.WCS_STOCK_TOP)    # until changed
+        for k in L.OP1_WCS:
+            self.assertEqual(D.op1_wcs({'wcs': {'op1': k}}, {'defaults': {'op1_wcs': L.WCS_PALLET}}), k)
 
     def test_machine_without_one(self):
         self.assertEqual((D.op1_wcs(None, {}), D.later_wcs(None, {})), (L.WCS_MODEL_TOP, L.WCS_PALLET))
@@ -109,10 +106,10 @@ class BoxPoint(FusionStandIn):
         self.put(mock.patch.object(fs, '_origin_box', lambda s, origin, side, notes: got.append((origin, side))))
         for name in ('_wcs', '_remember_pallet'):
             self.put(mock.patch.object(fs, name))
-        for flip, choices in ((False, L.WCS_CHOICES + L.OP1_WCS_OLD), (True, L.WCS_CHOICES + L.OP2_WCS_OLD)):
+        for flip, choices in ((False, L.OP1_WCS), (True, L.WCS_CHOICES)):
             for k in choices:
                 fs._place_wcs(mock.MagicMock(), k, None, flip, [], None)
-        self.assertEqual(got, [('model', 'top')] * 3 + [('stock', 'top'), ('stock', 'bottom')] +
+        self.assertEqual(got, [('model', 'top')] * 3 + [('model', 'bottom'), ('stock', 'top'), ('stock', 'bottom')] +
                          [('model', 'top')] * 3 + [('model', 'bottom')])
 
 
@@ -149,8 +146,8 @@ class Op1OffsetAndSoftjawZero(unittest.TestCase):
         # OP 1 on another machine: this machine's offset.
         self.assertEqual(L.softjaw_zero({'machine': 'other', 'op1_offset': 3}, self.VF2, 4), (L.WCS_PLATE_TOP, 2))
 
-    def test_softjaw_cant_share_a_zero_on_the_stock(self):
-        for op1 in (L.WCS_STOCK_TOP, L.WCS_STOCK_BOTTOM):
+    def test_softjaw_cant_share_a_zero_on_the_part_or_stock(self):
+        for op1 in set(L.OP1_WCS) - set(L.PLATE_WCS_CHOICES):
             m = {'id': 'vf2', 'wcs': {'op1': op1, 'op1_offset': 2, 'softjaw': 'op1'}}
             self.assertIsNone(L.softjaw_zero({'machine': 'vf2'}, m))
 
@@ -220,7 +217,7 @@ class JobOp2Wcs(unittest.TestCase):
         self.assertEqual(L.op2_wcs(L.WCS_STOCK_TOP), L.WCS_PALLET)     # OP 1 only
 
     def test_kept(self):
-        self.assertEqual(L.op2_wcs(L.WCS_MODEL_BOTTOM), L.WCS_MODEL_BOTTOM)     # jobs from 0.41 to 0.44.0
+        self.assertEqual(L.op2_wcs(L.WCS_MODEL_BOTTOM), L.WCS_MODEL_BOTTOM)
         self.assertEqual(L.op2_wcs(L.WCS_MODEL_TOP), L.WCS_MODEL_TOP)
         self.assertEqual(L.op2_wcs(L.WCS_PALLET), L.WCS_PALLET)
         self.assertEqual(L.op2_wcs(L.WCS_MODEL_TOP), L.WCS_MODEL_TOP)
