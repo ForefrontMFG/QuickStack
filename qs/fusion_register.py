@@ -568,7 +568,7 @@ def _problems(inputs, state):
         warns.append(state['reach_problem'] + ' Until then its own clamping range can\'t be worked out.')
     if _flat_hard_jaw(inputs) and state['reach'] and not state['reach'].get('heights'):
         warns.append('Could not measure how far up the stock this jaw grips: nothing on the jaw goes up from '
-                     'FM_Grip. Check that FM_Grip is on the step the stock sits on. Until then Orient Part '
+                     'FM_Grip. Check that FM_Grip is on the step the stock sits on. Until then Build Job '
                      'uses the machine\'s Jaws grip number.')
     loose = loose_occurrences(design)
     if loose:

@@ -212,7 +212,7 @@ class _DropDown(object):
 
 
 class OrientStacks(FusionStandIn):
-    """Orient Part's OP 1 list: every machine's stacks, and the one picked sets the machine."""
+    """Build Job's OP 1 list: every machine's stacks, and the one picked sets the machine."""
     def open(self, last_id, last_name=None, on='m1', default='b'):
         fj = self.load('fusion_job')
         c = fj.OrientController.__new__(fj.OrientController)

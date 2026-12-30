@@ -647,7 +647,7 @@ class FusionSide(unittest.TestCase):
             self.assertIn('Zero Point Top Center could not be used', notes[0])
 
     def orient_offsets(self, rec, built, op2_machine):
-        """Offsets Orient Part ends on after OP 2's stack is picked: OP 1 on the rotary (G55)."""
+        """Offsets Build Job ends on after OP 2's stack is picked: OP 1 on the rotary (G55)."""
         import importlib
         from qs import library as L
         J = importlib.import_module('qs.fusion_job')
