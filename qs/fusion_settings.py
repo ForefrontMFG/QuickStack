@@ -167,6 +167,10 @@ class _Controller(object):
                                  adsk.core.ValueInput.createByReal(d['relief_tool_cm']))
         relief.tooltip = ('Soft Jaws: the Corner relief end mill a job starts with, until you cut its jaws with '
                           'another one.')
+        from .fusion_softjaw import RELIEF_TIP
+        from .softjaw import RELIEF_LABELS
+        drop(g, 'relief_style', 'Soft jaw relief style', list(RELIEF_LABELS), d['relief_style'],
+             'Soft Jaws: the Relief style a job starts with, until you cut its jaws with another one.\n' + RELIEF_TIP)
         self._build_stack_defaults(section('stacks', 'Stacks and templates'), drop, d)
         g = section('toolpaths', 'Toolpaths')
         drop(g, 'generate', 'Generate', list(qd.GENERATE_LABELS), d['generate'],
