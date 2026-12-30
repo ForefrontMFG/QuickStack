@@ -1079,7 +1079,7 @@ class OrientController(object):
             down = qo._DOWN[pose]
         xd = self._op_x_dir(key)
         try:
-            ax, ay, az = qo.face_axes(down, self._op_turn(key), o.apply(xd) if xd is not None else None)
+            ax, ay, az = qo.face_axes(down, qo.TURNS[self._op_turn(key)], o.apply(xd) if xd is not None else None)
         except ValueError as ex:
             raise ValueError('{}; pick an edge that lies across'.format(ex))
         return down, ax, ay, az
@@ -1110,7 +1110,7 @@ class OrientController(object):
                 if pose == qo.POSE_FACE or self._op_x_dir(k) is not None:
                     width = self._measured_pose(k, o, lo)[4]
                 else:
-                    width = qo.held_pose(lo, hi, pose, self._op_turn(k))[4]
+                    width = qo.held_pose(lo, hi, pose, qo.TURNS[self._op_turn(k)])[4]
             except ValueError:
                 continue                               # no face picked yet: _op_problems says so
             clamp, unsure = self.lib.clamp_range(st), self.lib.range_note(st) is not None
@@ -1131,7 +1131,7 @@ class OrientController(object):
         return errors
 
     def _op_turn(self, key):
-        """Turn, as quarter turns (0-3)."""
+        """Turn, as quarter turns (0-3). held_pose and face_axes take degrees: qo.TURNS[...]."""
         inp = self.inputs.itemById(key + '_turn')
         item = inp.selectedItem if inp else None
         return qo.turn_from_label(item.name) if item else 0
@@ -1579,7 +1579,7 @@ class OrientController(object):
             if pose == qo.POSE_FACE or self._op_x_dir(key) is not None:
                 point, ax, ay, az, width = self._measured_pose(key, o, part_lo)
             else:
-                point, ax, ay, az, width = qo.held_pose(part_lo, part_hi, pose, self._op_turn(key))
+                point, ax, ay, az, width = qo.held_pose(part_lo, part_hi, pose, qo.TURNS[self._op_turn(key)])
             held = X.held_frame(S, point, ax, ay, az)
             if pose != qo.POSE_TOP or self._op_turn(key) or self._op_x_dir(key) is not None:
                 # Not the plain flip: a setup without a stack plate takes its WCS axes from this.
