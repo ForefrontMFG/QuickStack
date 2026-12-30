@@ -3358,7 +3358,9 @@ def _save(design, note):
         if ok is False or not os.path.exists(path):
             return ('\n⚠ Fusion refused to export the job to {}. The job is built; save it yourself '
                     '(File > Export, .f3d).'.format(path))
-        return '\nExported to {} (not saved to the cloud).'.format(path)
+        warning = config_file.synced_warning(folder)
+        return '\nExported to {} ({}).{}'.format(path, 'not saved to Fusion\'s cloud' if warning else
+                                                 'not saved to the cloud', '\n' + warning if warning else '')
     made = ''
     try:
         _work_order_folder(design)                   # the job is in the cloud, its posted files go here
