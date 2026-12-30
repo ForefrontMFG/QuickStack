@@ -162,6 +162,19 @@ def joint_origin_keys(design):
     return keys
 
 
+def _pinned(occ):
+    """Is this component grounded? isGroundToParent goes first: Fusion refuses to answer isGrounded for a
+    component inside another one, and that error could come back on the next call."""
+    if occ.isGroundToParent:
+        return True
+    try:
+        return bool(occ.isGrounded)
+    except Exception:
+        from .fusion_setup import clear_api_error
+        clear_api_error()
+        return False
+
+
 def loose_occurrences(design):
     """Components that will not move with the design, at any level: not grounded, not jointed, and not
     in a rigid group with one that is. Fusion leaves a loose component where it was, even one inside
@@ -187,9 +200,9 @@ def loose_occurrences(design):
                     held.add(occ.name)
                     # A joint can hold a part inside a component. It holds that component too, as long
                     # as the part is grounded in it.
-                    pinned = occ.isGrounded or occ.isGroundToParent
+                    pinned = _pinned(occ)
                     occ = getattr(occ, 'assemblyContext', None) if pinned else None
-        held.update(o.name for o in comp.occurrences if o.isGrounded or o.isGroundToParent)
+        held.update(o.name for o in comp.occurrences if _pinned(o))
     for comp in comps:
         for g in comp.rigidGroups:
             names = [o.name for o in g.occurrences]
