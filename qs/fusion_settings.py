@@ -8,7 +8,7 @@ import adsk.core
 
 from .fusion_register import atomic_write_json, forget_shop, load_config, save_config, library_path
 from .library import DEFAULT_PATH, OP2_OFFSETS
-from . import config_file, shop
+from . import backup, config_file, fusion_backup, shop
 from . import defaults as qd
 
 CMD_ID = 'QuickStack_Settings'
@@ -105,6 +105,13 @@ class _Controller(object):
                                              'or SharePoint). Your current library is copied there if that '
                                              'folder has none yet.', 3, True)
         # 3. What the commands start with, toolpaths and toolbar buttons
+        g.addBoolValueInput('library_backup', 'Back it up to the hub folder once a day', True, '',
+                            bool(self.cfg.get(backup.KEY))).tooltip = (
+            'For a library kept on disk. A copy goes to the hub folder above on days the library has changed. '
+            'QuickStack keeps working from the one on disk.')
+        g.addTextBoxCommandInput('backup_note', '', fusion_backup.last_line() if self.cfg.get(backup.KEY) else
+                                 'Off.', 1, True)
+        self.backup_was = (bool(self.cfg.get(backup.KEY)), self.cfg.get('hub_library_folder_id'))
         self._build_defaults(tabs.addTabCommandInput('t_defaults', 'Defaults').children)
         # 4. Advanced
         g = tabs.addTabCommandInput('t_adv', 'Advanced').children
@@ -336,6 +343,21 @@ class _Controller(object):
             return next((lab for lab, k in self.def_items['prep_from'].items() if k == url), url)
         return path or ('none' if qd.get(self.cfg)['prep_from'] == qd.PREP_NONE else 'not set')
 
+    def _backup_line(self):
+        """What the daily backup does now, for the message. Makes the first one when it was just turned on."""
+        if not self.cfg.get(backup.KEY):
+            return None
+        if self.cfg.get('hub_library'):
+            return 'Library backup: not needed, the library is in Fusion.'
+        if not self.cfg.get('hub_library_folder_id'):
+            return '✖ Library backup: NO HUB FOLDER is chosen, so none is made.'
+        if not backup.on(self.cfg):
+            return 'Library backup: none is made while jobs stay on this computer (never the cloud).'
+        now = (True, self.cfg['hub_library_folder_id'])
+        if now != self.backup_was:
+            fusion_backup.queue(self.cfg, report=True)
+        return 'Library backup: once a day to ' + (self.cfg.get('hub_library_folder_name') or 'the hub folder')
+
     def _read_defaults(self):
         from .dovetail import PREP_SIZES
         out = {}
@@ -391,6 +413,8 @@ class _Controller(object):
                 proj = '?'
             self.cfg['hub_library_folder_name'] = '{} / {}'.format(proj, fold.name)
             self.inputs.itemById('hub').text = self.cfg['hub_library_folder_name']
+        elif inp.id == 'library_backup':
+            self.cfg[backup.KEY] = inp.value
         elif inp.id == 'local_jobs':
             self.cfg['local_jobs'] = inp.value
             self.inputs.itemById('local_note').text = self._local_text()
@@ -454,6 +478,9 @@ class _Controller(object):
                 msgs.append('Library: in Fusion, {} (syncing after this closes …)'.format(
                     self.cfg['hub_library_folder_name']))
             save_config(self.cfg)
+        line = self._backup_line()
+        if line:
+            msgs.append(line)
         if self.cfg.get('local_jobs'):
             if not self.cfg.get('local_folder'):
                 msgs.append('✖ Jobs stay on this computer, but NO FOLDER is chosen: jobs won\'t be saved until '
