@@ -147,6 +147,8 @@ def open_library():
     from . import config_file
     if cfg.get(config_file.UNREADABLE):          # maybe not the shop's library: don't write to it
         lib.read_only = 'QuickStack\'s settings file can\'t be read right now. Try again in a moment.'
+    from . import fusion_backup
+    fusion_backup.queue(cfg)                     # once a day, after this command has closed
     return lib
 
 
