@@ -256,6 +256,10 @@ def _new_job(source, panel_file, templates=None, seed=None, job_name=None, part_
             ui.messageBox('Set up a machine first (Machine button).', 'QuickStack')
             return
         trail.start('New Job: ' + source)
+        missing = _save_block_missing()
+        if missing:
+            ui.messageBox(missing, 'QuickStack')
+            return
         if work_order:
             from . import workorder
             from .fusion_register import load_config
@@ -344,6 +348,7 @@ def _new_job(source, panel_file, templates=None, seed=None, job_name=None, part_
                     pass
 
         design = adsk.fusion.Design.cast(doc.products.itemByProductType('DesignProductType'))
+        _mark_local(design)                          # before the part is in it: what follows can fail
         design.designType = adsk.fusion.DesignTypes.ParametricDesignType
         root = design.rootComponent
         occ = root.occurrences.addNewComponent(adsk.core.Matrix3D.create())
@@ -369,7 +374,6 @@ def _new_job(source, panel_file, templates=None, seed=None, job_name=None, part_
         design.attributes.add(ATTR, 'export_fresh', '1')     # gets its own export file name
         if work_order:
             design.attributes.add(ATTR, 'work_order', work_order)
-        _mark_local(design)
         if seed:
             # New From Job: Orient takes its defaults from the parent; setups get its operations.
             design.attributes.add(ATTR, 'seed', json.dumps(seed))
@@ -419,6 +423,8 @@ def _job_in_place(app, work_order=None, job_name=None):
         pass
     if design.designType != adsk.fusion.DesignTypes.ParametricDesignType:
         design.designType = adsk.fusion.DesignTypes.ParametricDesignType
+    was_marked = any(design.attributes.itemByName(ATTR, n) is not None for n in (LOCAL_ATTR, UNSURE_ATTR))
+    _mark_local(design)                              # before anything moves: what follows can fail
     trail.step('New Job (in place): moving {} bodies and {} components into {}'.format(
         len(bodies), len(occs), PART_NAME))
     if design.snapshots.hasPendingSnapshot:
@@ -460,6 +466,8 @@ def _job_in_place(app, work_order=None, job_name=None):
             stuck.append(b.name)
     if not any(True for _ in part.component.bRepBodies) and not part.component.occurrences.count:
         part.deleteMe()
+        if not was_marked:                           # a mark from an earlier try stays
+            _unmark_local(design)
         ui.messageBox('Fusion would not move anything into the Part component, so nothing was '
                       'changed. Use "The open design (a copy)" instead.', 'QuickStack')
         return
@@ -470,7 +478,6 @@ def _job_in_place(app, work_order=None, job_name=None):
     design.attributes.add(ATTR, 'in_place', '1')
     if work_order:
         design.attributes.add(ATTR, 'work_order', work_order)
-    _mark_local(design)
     if stuck:
         ui.messageBox('These stayed where they were and are not part of the job:\n' + '\n'.join(stuck) +
                       '\n\nMove them into the Part component yourself if they belong to the part.',
@@ -3207,11 +3214,53 @@ def stays_local(design):
     return where_to_save(design)[0] != config_file.CLOUD
 
 
-def _mark_local(design):
-    """A new job remembers that it was made to stay on this computer."""
+UNSURE_ATTR = 'local_unsure'     # job made while the settings couldn't say where jobs go
+
+
+def _may_stay_local():
+    """(jobs are set to stay on this computer, the settings can't say). Both False: the cloud is fine."""
+    from . import config_file
     from .fusion_register import load_config
-    if load_config().get('local_jobs'):              # also with no folder chosen yet
-        design.attributes.add(ATTR, LOCAL_ATTR, '1')
+    try:
+        cfg = load_config()
+        if cfg.get('local_jobs'):                    # also with no folder chosen yet
+            return True, False
+        return False, config_file.where_jobs_go(cfg)[0] != config_file.CLOUD
+    except Exception:
+        trail.step('Settings could not be read\n' + traceback.format_exc())
+        return False, True
+
+
+def _mark_local(design):
+    """A new job remembers that it was made to stay on this computer, or that nobody could tell. With
+    UNSURE_ATTR, each save asks the settings again and only goes to the cloud once they say so."""
+    local, unsure = _may_stay_local()
+    if local or unsure:
+        design.attributes.add(ATTR, LOCAL_ATTR if local else UNSURE_ATTR, '1')
+
+
+def _unmark_local(design):
+    """Take a new job's mark off again: the design didn't become a job."""
+    for n in (LOCAL_ATTR, UNSURE_ATTR):
+        a = design.attributes.itemByName(ATTR, n)
+        if a is not None:
+            a.deleteMe()
+
+
+def _save_block_missing():
+    """Why a new job can't be started: it may have to stay on this computer, and Fusion's own Save isn't
+    being checked. None when it's fine."""
+    if not any(_may_stay_local()):
+        return None
+    try:
+        from . import fusion_saveguard
+        if fusion_saveguard.is_on():
+            return None
+    except Exception:
+        trail.step('Save block could not be checked\n' + traceback.format_exc())
+    return ('This job was not started. Jobs may have to stay on this computer, but QuickStack\'s cloud save block '
+            'is not on, so Fusion\'s own Save could upload the job.\n\nStop and Run QuickStack (Utilities > '
+            'Add-Ins), then try again.')
 
 
 def _job_name(design):
@@ -3253,6 +3302,8 @@ def _save(design, note):
     except Exception:
         doc = app.activeDocument
     from . import config_file
+    if design.attributes.itemByName(ATTR, UNSURE_ATTR) is not None and _may_stay_local()[0]:
+        design.attributes.add(ATTR, LOCAL_ATTR, '1')     # now the settings say so: for good
     where, folder = where_to_save(design)
     if where == config_file.BLOCKED:
         trail.step('Save: NOT saved: ' + folder)

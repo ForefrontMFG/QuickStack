@@ -227,7 +227,8 @@ class SaveFolder(unittest.TestCase):
     def test_keep_jobs_local_wins(self):
         with tempfile.TemporaryDirectory() as folder:
             self.config.update(local_jobs=True, local_folder=folder)
-            self.start(folder_id='f1')
+            with mock.patch.object(self.fj, '_save_block_missing', return_value=None):  # the save block is on
+                self.start(folder_id='f1')
             manager = self.design.exportManager
             manager.createFusionArchiveExportOptions.side_effect = lambda path: path
             manager.execute.side_effect = lambda path: open(path, 'wb').close()
