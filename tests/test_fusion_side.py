@@ -12,6 +12,7 @@ from unittest import mock
 from unittest.mock import MagicMock
 
 ADSK = ('adsk', 'adsk.core', 'adsk.fusion', 'adsk.cam')
+from standin import FusionStandIn
 
 
 class _Handler(object):
@@ -96,6 +97,20 @@ class _Outline(object):
 
 
 class FusionSide(unittest.TestCase):
+    def test_data_panel_is_only_read_when_picked_and_only_once(self):
+        design = types.SimpleNamespace(name='Bracket', fileExtension='f3d')
+        with mock.patch.object(self.J, '_app') as app:
+            folder = app.return_value.data.activeFolder
+            folder.dataFiles.asArray.return_value = [design, types.SimpleNamespace(name='x', fileExtension='pdf')]
+            pick, state = MagicMock(), {'files': None}
+            self.J.fill_panel_designs(pick, state, False)
+            app.assert_not_called()
+            for _ in range(2):
+                self.J.fill_panel_designs(pick, state, True)
+            folder.dataFiles.asArray.assert_called_once_with()
+        pick.listItems.add.assert_called_once_with('Bracket', True)
+        self.assertEqual(state['files'], {'Bracket': design})
+
     def setUp(self):
         self.home = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.home)
@@ -457,6 +472,48 @@ class FusionSide(unittest.TestCase):
                 mock.patch.object(H, '_newest', return_value=df):
             self.assertRaises(RuntimeError, H._upload, {}, path)
         self.assertFalse(fold.uploadFile.called)
+
+
+class PiecesFreedBeforeTheyMove(FusionStandIn):
+    def test_every_piece_is_free_before_any_moves(self):
+        """Freeing one after another has moved made Fusion put the moved one back at its file origin."""
+        fs, did = self.load('fusion_stack'), []
+
+        class Piece(object):
+            def __init__(self, name):
+                object.__setattr__(self, 'name', name)
+
+            def __setattr__(self, attr, value):
+                did.append(attr)
+        px = {k: Piece(k) for k in ('holder', 'jaw1', 'stock')}
+        self.adsk.core.Matrix3D = mock.MagicMock()
+        with mock.patch.object(fs, '_unground', side_effect=lambda o: did.append('free')), \
+                mock.patch.object(fs, '_capture'), mock.patch.object(fs, '_check_moved', return_value='ok'), \
+                mock.patch.object(fs, '_inside', return_value=[]):
+            fs._put(None, 'op1', px, {k: [[1, 0, 0, 0]] * 4 for k in px})
+        self.assertEqual(did, ['free'] * 3 + ['transform2', 'isGrounded'] * 3)
+
+
+class FirstOpShowing(FusionStandIn):
+    def show(self, on, new):
+        """on: {op key: is it showing}; what shows after Build added `new`."""
+        fs = self.load('fusion_stack')
+        groups = {k: mock.MagicMock(isLightBulbOn=v) for k, v in on.items()}
+        with mock.patch.object(fs, '_group', side_effect=lambda d, create, key: groups.get(key)):
+            self.first = fs.show_first(None, new)
+        return sorted(k for k, g in groups.items() if g.isLightBulbOn)
+
+    def test_a_new_job_shows_prep_or_op1(self):
+        self.assertEqual(self.show({'op1': True, 'op2': True}, ['op2', 'op1']), ['op1'])
+        self.assertEqual(self.first, 'op1')
+        self.assertEqual(self.show({'prep': True, 'op1': True, 'op2': True}, ['prep', 'op2', 'op1']), ['prep'])
+        self.assertEqual(self.first, 'prep')
+
+    def test_later_builds_leave_your_choice(self):
+        self.assertEqual(self.show({'op1': False, 'op2': True}, []), ['op2'])
+        self.assertEqual(self.show({'op1': True, 'op2': True}, ['op2']), ['op1'])     # OP 2 just added
+        self.assertEqual(self.show({'op1': False, 'op2': True}, ['op2']), ['op2'])    # swapped while working on OP 2
+        self.assertIsNone(self.first)
 
 
 if __name__ == '__main__':

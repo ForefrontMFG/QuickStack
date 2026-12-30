@@ -71,6 +71,55 @@ def turned_back(shift, degrees):
     return x * math.cos(a) + y * math.sin(a), y * math.cos(a) - x * math.sin(a)
 
 
+def jaws_param(key):
+    """'OP1_Jaws': how far apart this op's jaws are."""
+    return ('Prep' if key == 'prep' else key.upper()) + '_Jaws'
+
+
+def jaws_comment(key, soft):
+    label = 'Prep' if key == 'prep' else 'OP ' + key[2:]
+    return '{}{} (Orient Part)'.format(COMMENT, label + '\'s soft jaw gap' if soft else 'what {}\'s jaws close on'.format(label))
+
+
+def slide(at, wider, w):
+    """How a jaw's joint to its vise or chuck moves with the opening: (start, per cm of opening, degrees).
+    at / wider: the jaw's bolt point from the middle of the vise (4x4) at opening w and at w + 1 cm.
+    ValueError when a joint's offsets and angle can't do it."""
+    if abs(at[2][2] - 1.0) > 1e-6 or any(abs(at[r][c] - wider[r][c]) > 1e-6 for r in range(3) for c in range(3)):
+        raise ValueError('the jaw tips or turns as it opens')
+    per = [wider[r][3] - at[r][3] for r in range(3)]
+    return [at[r][3] - per[r] * w for r in range(3)], per, math.degrees(math.atan2(at[1][0], at[0][0]))
+
+
+def slide_formula(start, per, name):
+    """'1.25 cm - 0.5 * OP1_Jaws'."""
+    return plus(start, [(per, name)])
+
+
+def plus(cm, terms):
+    """The formula for terms, plus a fixed distance."""
+    text = formula(terms)
+    if abs(cm) < 1e-7:
+        return text
+    fixed = '{:.7f} cm'.format(cm)
+    return fixed if not _clean(terms) else '{} + ({})'.format(fixed, text)
+
+
+def jaws_caught_up(job, widths, now):
+    """(job, extra_widths) as they'd be had the jaw openings been typed in Orient Part. now: {op key: (cm, soft)}.
+    Prep's and OP 1's jaws always close on the stock, so only later ops have one to type."""
+    job, widths = dict(job or {}), dict(widths or {})
+    for k, (w, soft) in now.items():
+        if k in ('op1', 'prep') or widths.get(k) is None or abs(widths[k] - w) < 1e-5:
+            continue
+        widths[k] = w
+        if soft:
+            job[k + '_gap'], job[k + '_gap_set'] = w, True
+        else:
+            job[k + '_grip'] = w
+    return job, widths
+
+
 def _clean(terms):
     out = []
     for c, name in terms:
@@ -134,6 +183,10 @@ def caught_up(job, held, sigs, now, saved_shift):
     return job, held, sigs
 
 
-def recut(softjaw, shift):
-    """Were the soft jaws cut with OP 2's part somewhere else? (Unknown for jaws cut before 0.52.0: no.)"""
-    return bool(softjaw) and 'cut_shift' in softjaw and not same(softjaw['cut_shift'], shift)
+def recut(softjaw, shift, gap=None):
+    """Were the soft jaws cut with OP 2's part somewhere else, or at another jaw gap? (Unknown for jaws cut
+    before 0.52.0: no.)"""
+    if not softjaw or 'cut_shift' not in softjaw:
+        return False
+    cut_at = softjaw.get('opening_cm')
+    return not same(softjaw['cut_shift'], shift) or bool(gap and cut_at and abs(gap - cut_at) > 1e-4)

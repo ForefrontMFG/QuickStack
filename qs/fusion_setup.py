@@ -286,6 +286,18 @@ def find_setup(cam, name):
     return next((x for x in cam.setups if same_setup(x.name, name)), None) if cam else None
 
 
+def activate_op(key):
+    """Make Prep's or OP 1's setup the active one: Fusion shows the active setup's machine, and leaves the last
+    setup made active."""
+    try:
+        setup = find_setup(_cam(adsk.core.Application.get()), PREP_NAME if key == 'prep' else OP1_NAME)
+        if setup is not None and not setup.isActive:
+            setup.activate()
+    except Exception as ex:
+        trail.step('setups: {} not made active ({})'.format(key, ex))
+        clear_api_error()
+
+
 def _setup_input(cam):
     """A milling SetupInput Fusion will accept. Fusion 2707 refuses setups.add ("Setup creation
     failed") unless the stock mode is set on the input, even though it already reads Relative box.

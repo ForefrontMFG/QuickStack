@@ -122,10 +122,11 @@ class Parameters(FusionStandIn):
             if key == 'op2':
                 raise RuntimeError('no')
             done.append((key, rest[1]))
-        with mock.patch.object(self.fm, '_set_params'), mock.patch.object(self.fm, '_link_stock'), \
+            return []
+        with mock.patch.object(self.fm, '_set_params'), \
                 mock.patch.object(self.fm, '_ground_pieces') as ground, mock.patch.object(self.fm, '_drop_params') as drop, \
                 mock.patch.object(self.fm, '_link_stack', side_effect=stack):
-            notes = self.fm.link(self.design(), {'op1': None, 'op2': None, 'op3': None}, {'op2': 0, 'op3': 0})
+            notes = self.fm.link(self.design(), {'op2': None, 'op3': None}, {'op2': 0, 'op3': 0}, op1=True)
         self.assertEqual((len(notes), done), (1, [('op3', 'XYZ')]))
         self.assertEqual(ground.call_args[0][1], 'op2')
         self.assertNotIn('op3', [c[0][1] for c in drop.call_args_list])
@@ -153,7 +154,7 @@ class Reminder(FusionStandIn):
             fj._OrientCreated().notify(args)
         self.assertTrue(ctl.return_value.build.called, self.boxes)
         self.assertEqual(len(self.boxes), 1)
-        self.assertIn('OP 2 has moved', self.boxes[0])
+        self.assertIn('OP 2 or its jaws have moved', self.boxes[0])
 
 
 class EveryOp(FusionStandIn):
@@ -165,14 +166,43 @@ class EveryOp(FusionStandIn):
         return fj, c
 
     def test_op1_gets_parameters_without_a_shift(self):
-        for grip, block, want in ((nm.GRIP_FLAT, False, {'op1': None}), (nm.GRIP_FIXTURE, True, {'op1': None}),
-                                  (nm.GRIP_FIXTURE, False, {})):          # the last: a block that can't move
-            fj, c = self.controller(grip)
-            c._block_linked = block
+        for grip, block, links in ((nm.GRIP_FLAT, False, 1), (nm.GRIP_FIXTURE, True, 0), (nm.GRIP_FIXTURE, False, 0)):
+            fj, c = self.controller(grip)                          # the last: a block that can't move
+            c._block_linked = c._op1_linked = block
             fm = self.load('fusion_move')
-            with mock.patch.object(fm, 'link', return_value=[]) as link, mock.patch.object(fj, '_save'):
-                c._link_parameters(mock.MagicMock(), True)
-            self.assertEqual(link.call_args[0][1], want, grip)
+            with mock.patch.object(fm, 'link_op1', return_value=[]) as link, \
+                    mock.patch.object(fm, 'link_jaws', return_value=[]) as jaws, \
+                    mock.patch.object(self.load('fusion_stack'), 'jaw_slides', return_value=None):
+                self.assertEqual(c._link_op1(mock.MagicMock(), {}, 3.0), '')
+            self.assertEqual((link.call_count, jaws.call_count), (links, 1), grip)
+            self.assertEqual(c._op1_linked, grip == nm.GRIP_FLAT or block)
+
+    def test_op1_is_left_alone_only_when_nothing_about_it_changed(self):
+        fj, c = self.controller(nm.GRIP_FLAT)
+        fm, fs = self.load('fusion_move'), self.load('fusion_stack')
+        at, res = X.trans((0, 0, 5)), {'occ': {'holder': X.trans((0, 0, 5)), 'stock': X.trans((0, 0, 5))}}
+
+        def same(linked=(0, 0, 0), there=at, jaws=True, grip=nm.GRIP_FLAT):
+            c._grip = lambda: {'type': grip}
+            with mock.patch.object(fm, 'now', return_value={'op1': linked} if linked else {}), \
+                    mock.patch.object(fs, '_layout_placed', return_value=(res, {}, {'holder': mock.MagicMock()})), \
+                    mock.patch.object(fs, '_m4', return_value=there), mock.patch.object(fj, '_top_occ'), \
+                    mock.patch.object(fs, 'jaw_slides'), mock.patch.object(fm, 'jaws_right', return_value=jaws):
+                return c._op1_same(mock.MagicMock(), {'id': 's'}, 3.0)
+        self.assertIs(same(), res)
+        for changed in ({'linked': None}, {'linked': (0.1, 0, 0)}, {'there': X.trans((0, 0, 5.1))}, {'jaws': False},
+                        {'grip': nm.GRIP_FIXTURE}):
+            self.assertIsNone(same(**changed), changed)
+
+    def test_only_a_build_that_just_moves_things_waits_to_save(self):
+        fj, c = self.controller(nm.GRIP_FLAT)
+        for built, only_moved, saved, waits in ((True, True, True, True), (False, True, True, False),
+                                                (True, False, True, False), (True, True, False, False)):
+            c.built = built
+            with mock.patch.object(fj, 'is_saved', return_value=saved), \
+                    mock.patch.object(fj, '_save', return_value='Saved.') as save:
+                got = c._save_so_far(mock.MagicMock(), 'note', only_moved)
+            self.assertEqual((save.called, got == fj.NOT_SAVED_YET), (not waits, waits), (built, only_moved, saved))
 
     def test_adjust_position_has_no_z_on_a_dovetail_fixture(self):
         for grip, shown in ((nm.GRIP_FLAT, True), (nm.GRIP_FIXTURE, False)):
@@ -216,6 +246,42 @@ class BlockOnADovetailFixture(unittest.TestCase):
         self.assertIn('OP1_Y', names)
         self.assertNotIn('OP1_Z', names)
         self.assertIn('OP1_Z', [n for t in moves.stack_terms('prep', ident, True) for _, n in t])
+
+
+class Jaws(unittest.TestCase):
+    def at(self, deg, r):
+        c, s = math.cos(math.radians(deg)), math.sin(math.radians(deg))
+        return [[c, -s, 0, r * c], [s, c, 0, r * s], [0, 0, 1, 2.0], [0, 0, 0, 1]]
+
+    def test_each_chuck_jaw_opens_along_its_own_line(self):
+        for deg in (0, 60, 120, 180, -60):
+            start, per, turn = moves.slide(self.at(deg, 5.0), self.at(deg, 5.5), 7.5)
+            self.assertAlmostEqual(math.cos(math.radians(turn - deg)), 1.0)
+            for r in range(3):                                     # 4 cm more open: 2 cm further out
+                text = moves.slide_formula(start[r], per[r], 'J').replace('cm', '').replace('0 mm', '0')
+                self.assertAlmostEqual(eval(text, {'J': 11.5}), self.at(deg, 7.0)[r][3], places=5)
+
+    def test_a_jaw_that_turns_as_it_opens_is_refused(self):
+        with self.assertRaises(ValueError):
+            moves.slide(self.at(0, 5.0), self.at(5, 5.5), 7.5)
+
+    def test_formula_with_a_fixed_distance(self):
+        self.assertEqual(moves.plus(0.0, []), '0 mm')
+        self.assertEqual(moves.plus(1.5, []), '1.5000000 cm')
+        self.assertEqual(moves.plus(1.5, [(-1.0, 'OP2_X')]), '1.5000000 cm + (-1 * OP2_X)')
+
+    def test_openings_changed_in_fusion_are_read_back(self):
+        job, widths = moves.jaws_caught_up({}, {'op1': 5.0, 'op2': 2.0, 'op3': 3.0},
+                                           {'op1': (6.0, False), 'op2': (2.5, True), 'op3': (3.5, False)})
+        self.assertEqual(job, {'op2_gap': 2.5, 'op2_gap_set': True, 'op3_grip': 3.5})
+        self.assertEqual(widths, {'op1': 5.0, 'op2': 2.5, 'op3': 3.5})       # OP 1 closes on the stock
+        self.assertEqual(moves.jaws_caught_up({}, {'op2': 2.0}, {'op2': (2.0, True)})[0], {})
+
+    def test_recut_when_the_gap_changed(self):
+        cut = {'cut_shift': [0, 0, 0], 'opening_cm': 2.0}
+        self.assertTrue(moves.recut(cut, None, 2.5))
+        self.assertFalse(moves.recut(cut, None, 2.0))
+        self.assertFalse(moves.recut(cut, None))
 
 
 if __name__ == '__main__':

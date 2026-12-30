@@ -209,5 +209,15 @@ class CropTest(unittest.TestCase):
         self.assertAlmostEqual(pic.display_scale(None, (280, 170)), 0.5)
 
 
+class FramedTest(unittest.TestCase):
+    def test_square_on_and_from_a_corner(self):
+        lo, hi = (-1.0, -2.0, 0.0), (1.0, 2.0, 6.0)
+        self.assertEqual(pic.framed(lo, hi, (1, 0, 0), (0, 0, 1)), (2.0, 6.0))     # from the front
+        r = 0.5 ** 0.5
+        w, h = pic.framed(lo, hi, (r, r, 0), (0, 0, 1))                            # turned 45 degrees
+        self.assertAlmostEqual(w, 6 * r)
+        self.assertAlmostEqual(h, 6.0)
+
+
 if __name__ == '__main__':
     unittest.main()

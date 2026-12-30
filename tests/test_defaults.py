@@ -23,7 +23,7 @@ class Defaults(unittest.TestCase):
     def test_saved_choices_read_back(self):
         cfg = {'defaults': {'part_from': 'here', 'newfrom_part_from': 'panel', 'face_is': 'up',
                             'setups': 2,
-                            'op2_offset': 4, 'stock_mode': om.MODE_FIX_CYL, 'generate': 'yes', 'setup_notes': 'yes',
+                            'op2_offset': 4, 'stock_mode': om.MODE_FIX_CYL, 'generate': 'yes', 'setup_notes': 'yes', 'show_first_op': 'yes',
                             'milling_buttons': ['QuickStack_SoftJaws'], 'op1_stack': 's1', 'op2_stack': 's2',
                             'prep_from': 'lib-url', 'op1_template': 'u1', 'op2_template': '', 'softjaw_template': 'last',
                             'op1_clear_cm': 0.0508, 'relief_tool_cm': 0.635}}

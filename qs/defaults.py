@@ -7,6 +7,7 @@ whether toolpaths that have never been generated are generated after Build (ever
 'op1_clear_cm': the least room Orient Part wants between the part and the OP 1 jaws before it warns.
 'relief_tool_cm': the Corner relief end mill Soft Jaws starts with, until a job has its own.
 'setup_notes': whether Build and Soft Jaws write the workholding in each setup's notes (every job).
+'show_first_op': whether Build shows only the first op's workholding when it adds stacks (every job).
 """
 
 from .library import (OP1_OFFSET, OP1_WCS_DEFAULT, OP2_WCS_DEFAULT, OP2_OFFSET_DEFAULT, WCS_PLATE_TOP, clean_wcs,
@@ -27,6 +28,7 @@ GENERATE = (GEN_NO, GEN_YES)
 GENERATE_LABELS = ((GEN_NO, "No, I'll click Generate"), (GEN_YES, 'Yes, after Build'))
 # The workholding in each setup's notes, for a post that prints them (setup_notes.py).
 NOTES_LABELS = ((GEN_NO, 'No'), (GEN_YES, 'Yes'))
+SHOW_LABELS = ((GEN_NO, "Every op's stack"), (GEN_YES, "Only the first op's stack"))
 # QuickStack buttons that can also show in Manufacture > Milling > Setup, in the order they show.
 MILLING_JOB = (('QuickStack_NewJob', 'New Job'), ('QuickStack_NewFromJob', 'New From Job'),
                ('QuickStack_Orient', 'Orient Part'), ('QuickStack_AdjustStock', 'Adjust Stock'),
@@ -59,6 +61,7 @@ SETUPS = tuple(range(1, qo.MAX_OPS + 1))                      # how many ops a n
 BUILT_IN = {'part_from': PART_FILE, 'newfrom_part_from': PART_FILE, 'face_is': FACE_DOWN,
             'setups': qo.NEW_JOB_OPS,
             'op2_offset': OP2_OFFSET_DEFAULT, 'stock_mode': MODE_REL_BOX, 'generate': GEN_NO, 'setup_notes': GEN_NO,
+            'show_first_op': GEN_NO,
             'op1_clear_cm': 0.0, 'relief_tool_cm': 0.15875,
             'milling_buttons': MILLING_BUILT_IN, 'op1_stack': '', 'op2_stack': '',
             'prep_from': PREP_FILE, 'op1_template': TPL_LAST, 'op2_template': TPL_LAST, 'softjaw_template': TPL_LAST}
@@ -97,6 +100,7 @@ def get(cfg):
         'stock_mode': _pick(d.get('stock_mode'), STOCK_MODES, BUILT_IN['stock_mode']),
         'generate': _pick(d.get('generate'), GENERATE, BUILT_IN['generate']),
         'setup_notes': _pick(d.get('setup_notes'), GENERATE, BUILT_IN['setup_notes']),
+        'show_first_op': _pick(d.get('show_first_op'), GENERATE, BUILT_IN['show_first_op']),
         'op1_clear_cm': _length(d.get('op1_clear_cm'), BUILT_IN['op1_clear_cm']),
         'relief_tool_cm': _length(d.get('relief_tool_cm'), 0.0) or BUILT_IN['relief_tool_cm'],
         'milling_buttons': _milling(d.get('milling_buttons')),
@@ -110,6 +114,10 @@ def generate(cfg):
 
 def setup_notes(cfg):
     return get(cfg)['setup_notes'] == GEN_YES
+
+
+def show_first_op(cfg):
+    return get(cfg)['show_first_op'] == GEN_YES
 
 
 def _saved_wcs(cfg, key):

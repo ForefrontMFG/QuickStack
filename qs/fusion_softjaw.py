@@ -773,7 +773,10 @@ class _Controller(object):
         except Exception as ex:
             trail.step('parameters: op2 not read ({})'.format(ex))
             turn = None
-        return fusion_move.link_one(self.design, 'op2', shift, turn, now) if turn else []
+        if not turn:
+            return []
+        jaws = fusion_stack.jaw_slides(self.design, self.lib, self.stack, opening, 'op2')
+        return fusion_move.link_one(self.design, 'op2', shift, turn, now, jaws)
 
     def execute(self):
         from . import fusion_stack

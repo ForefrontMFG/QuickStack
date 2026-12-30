@@ -236,6 +236,7 @@ class OldStackStays(StandIn):
         with mock.patch.object(job, '_top_occ', return_value=None), \
                 mock.patch.object(self.fs, '_group', return_value=mock.MagicMock()), \
                 mock.patch('qs.fusion_setup.has_setups', return_value=True):
+            c.built = False
             c.execute()
 
     def test_orient_changes_nothing_when_a_fixture_is_missing(self):

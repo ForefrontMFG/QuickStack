@@ -98,6 +98,37 @@ def corner_view(design, viewport=None):
     _room_for_picture(vp)
 
 
+def center_on_job(design, viewport=None, margin=1.25):
+    """Center the design's visible pieces (stack, stock, part) in the window, looking from the same side.
+    Not Fusion's fit: in Manufacture that fits the whole machine."""
+    vp = viewport or adsk.core.Application.get().activeViewport
+    box = _box(design)
+    if box is None:
+        return
+    cam = vp.camera
+    mid = [(a + b) / 2.0 for a, b in zip(*box)]
+    look = cam.eye.vectorTo(cam.target)
+    away = look.length
+    look.normalize()
+    right = look.crossProduct(cam.upVector)
+    right.normalize()
+    up = right.crossProduct(look)
+    w, h = pic.framed(box[0], box[1], right.asArray(), up.asArray())
+    window = float(vp.width) / float(vp.height)
+    h = max(h, w / window) * margin
+    if cam.cameraType != adsk.core.CameraTypes.OrthographicCameraType:
+        deep = math.sqrt(sum((b - a) ** 2 for a, b in zip(*box))) / 2.0
+        away = deep + h / 2.0 / math.tan(cam.perspectiveAngle / 2.0)
+    cam.isSmoothTransition = False
+    cam.target = adsk.core.Point3D.create(*mid)
+    cam.eye = adsk.core.Point3D.create(*[m - v * away for m, v in zip(mid, look.asArray())])
+    cam.upVector = up
+    if cam.cameraType == adsk.core.CameraTypes.OrthographicCameraType:
+        cam.setExtents(h * window, h)
+    vp.camera = cam
+    vp.refresh()
+
+
 def _room_for_picture(vp, margin=1.06):
     """Fit works to the window's shape; the picture is wider than most windows, so it would cut off
     the top and bottom. Step back until it fits the picture's shape too, with a small margin."""
