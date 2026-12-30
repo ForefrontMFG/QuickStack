@@ -241,6 +241,12 @@ class ClampRangeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             nm.parse_ranges('wide open')
         self.assertEqual(nm.parse_ranges(''), {})
+        steps = nm.parse_ranges('A 0-110, A1 30-120, AR2: 50-140')
+        self.assertEqual(sorted(steps), ['A', 'A1', 'AR2'])
+        self.assertEqual(nm.format_ranges(steps), 'A 0-110, A1 30-120, AR2 50-140')
+        self.assertEqual(sorted(nm.parse_ranges('A1-30, B8.3-78')), ['A', 'B'])      # typed without a space
+        self.assertIn('AR2', nm.range_keys(['A'], True))
+        self.assertNotIn('A1', nm.range_keys(['A']))
 
 
 class TurnedJawTests(unittest.TestCase):

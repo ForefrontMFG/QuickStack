@@ -13,7 +13,7 @@ from . import ops as qo
 from . import trail
 from . import xform as X
 from .library import saved_shift
-from .fusion_job import ATTR, STOCK_NAME, _recompute, _top_occ, _unground
+from .fusion_job import ATTR, SEAT_JOINT, STOCK_NAME, _recompute, _top_occ, _unground, block_dims, has_loose_block
 
 MOVE = 'move'                  # the role of a later stack's one joint: 'QS stack op2:move'
 RIGID = 'rigid'                # the rigid group that keeps its pieces together: 'QS stack op2:rigid'
@@ -34,8 +34,23 @@ def _offsets(joint):
     return joint.offsetX, joint.offsetY, joint.offset
 
 
+def _names(design, key):
+    """The parameters an op has. On a dovetail fixture OP 1 has no Z: the block sits on the fixture's top."""
+    names = moves.param_names(key)
+    return names[:2] if key == 'op1' and has_loose_block(design) else names
+
+
+def _seat(design):
+    return next((j for j in design.rootComponent.joints if j.name == SEAT_JOINT), None)
+
+
+def follow(design, linked):
+    """Which way later stacks follow OP 1 (moves.stack_terms)."""
+    return ''.join(moves.AXES[:len(_names(design, 'op1'))]) if linked else False
+
+
 def _linked(design, key):
-    joint = _joint_of(design, key)
+    joint = _seat(design) if key == 'op1' and has_loose_block(design) else _joint_of(design, key)
     if joint is None:
         return False
     if key != 'op1':
@@ -52,9 +67,9 @@ def now(design):
     out = {}
     params = design.userParameters
     for key in KEYS:
-        found = [params.itemByName(n) for n in moves.param_names(key)]
+        found = [params.itemByName(n) for n in _names(design, key)]
         if all(p is not None for p in found) and _linked(design, key):
-            out[key] = tuple(p.value for p in found)
+            out[key] = (tuple(p.value for p in found) + (0.0,))[:3]
     return out
 
 
@@ -139,7 +154,7 @@ def _ground_pieces(design, key):
 
 def _set_params(design, key, shift):
     params, units = design.userParameters, design.unitsManager
-    for name, axis, cm in zip(moves.param_names(key), moves.AXES, shift or (0.0, 0.0, 0.0)):
+    for name, axis, cm in zip(_names(design, key), moves.AXES, shift or (0.0, 0.0, 0.0)):
         p = params.itemByName(name)
         if p is None:
             params.add(name, adsk.core.ValueInput.createByReal(cm), units.defaultLengthUnits, moves.comment(key, axis))
@@ -167,6 +182,47 @@ def forget(design, key):
 def _drive(joint, terms):
     for p, t in zip(_offsets(joint), terms):
         p.expression = moves.formula(t)
+
+
+def place_block(design, shift):
+    """On a dovetail fixture: OP1_X and OP1_Y move the block and the part, and the dovetail, its pin slot and
+    the lines to pick stay with the fixture. Call it with the fixture in place and the block in the middle.
+    Returns (x, y, z), how far the block now sits off the middle along its own axes. A shift that didn't work
+    raises, with the block back in the middle and no parameters."""
+    S = _s()
+    stock, seat = _top_occ(design, STOCK_NAME), _seat(design)
+    part = seat.occurrenceOne
+    rot = [row[:3] for row in S._m4(stock.transform2)[:3]]
+    along = moves.along(moves.stock_terms()[:2] + [[]], rot)
+    vals = moves.values({'op1': shift})
+    was = S._m4(part.transform2)
+    try:
+        trail.step('parameters: block on OP1_X and OP1_Y')
+        _set_params(design, 'op1', shift)
+        z = design.userParameters.itemByName(moves.param_names('op1')[2])
+        for tag, dim in block_dims(stock.component):
+            dim.expression = moves.block_formula(tag, along)
+        for p, t in zip(_offsets(seat)[:2], along):
+            p.expression = moves.formula(t)
+        _recompute(design)
+        want = X.mul(X.trans([moves.value(t, vals) for t in moves.stock_terms()[:2]] + [0.0]), was)
+        check = S._check_moved([part], [want])
+        if check != 'ok':
+            raise RuntimeError('the part did not follow the block ({})'.format(check))
+        if z is not None and (z.comment or '').startswith(moves.COMMENT):
+            try:
+                z.deleteMe()                           # from when this job was on a vise
+            except Exception:
+                pass
+        return tuple(moves.value(t, vals) for t in along)
+    except Exception:
+        for tag, dim in block_dims(stock.component):
+            dim.expression = moves.block_formula(tag)
+        for p in _offsets(seat)[:2]:
+            p.expression = '0 mm'
+        _recompute(design)
+        _drop_params(design, 'op1')
+        raise
 
 
 def _link_stock(design, vals):
@@ -255,19 +311,23 @@ def _link(design, key, shift, base, follow, vals):
 
 def link_one(design, key, shift, base, others):
     """Only this later op again (Soft Jaws); others: now() for the ops still linked."""
-    return _link(design, key, shift, base, 'op1' in others, moves.values(dict(others, **{key: shift})))
+    return _link(design, key, shift, base, follow(design, 'op1' in others), moves.values(dict(others, **{key: shift})))
 
 
-def link(design, shifts, bases):
+def link(design, shifts, bases, block=False):
     """Hang the ops on their parameters. shifts: {op key: (x, y, z) cm or None} for each op that can move;
     bases: {key: 3x3 turn of that op's machine axes into the job's} for Prep and OP 2 and later.
+    block: OP 1 is a block on a dovetail fixture that place_block has already linked.
     An op that can't be linked is left grounded where it is. Returns notes for the message."""
     notes, vals = [], moves.values(shifts)
-    follow = False
+    op1 = follow(design, block)
     for key in [k for k in KEYS if k in shifts]:
-        bad = _link(design, key, shifts[key], bases.get(key), follow, vals)
+        if key == 'op1' and block:
+            continue
+        bad = _link(design, key, shifts[key], bases.get(key), op1, vals)
         notes += bad
-        follow = follow or (key == 'op1' and not bad)
+        if key == 'op1' and not bad:
+            op1 = follow(design, True)
     for key in KEYS:
         if key not in shifts:
             _drop_params(design, key)

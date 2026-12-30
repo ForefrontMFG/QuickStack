@@ -1078,8 +1078,8 @@ class OrientController(object):
         self._pictures()
 
     def _shift_visibility(self):
-        """The jaw rows, and Adjust position, under each op that has a stack; its X, Y and Z while it's ticked. Not on a
-        dovetail fixture: the dovetail and pin decide where that block sits."""
+        """The jaw rows, and Adjust position, under each op that has a stack; its X, Y and Z while it's ticked. No Z on a
+        dovetail fixture in OP 1: the block sits on the fixture's top."""
         i = self.inputs
         later = [k for _, k in self._later()]
         for k in ['prep', 'op1'] + qo.all_later_keys():
@@ -1088,14 +1088,15 @@ class OrientController(object):
             if box is None:
                 continue
             if k == 'op1':
-                on = self._stack() is not None and self._grip()['type'] != nm.GRIP_FIXTURE
+                on = self._stack() is not None
             elif k == 'prep':
                 on = i.itemById('stack_prep').isVisible and self._extra_stack(k) is not None
             else:
                 on = k in later and self._extra_stack(k) is not None
             box.isVisible = on
             for ax in 'xyz':
-                i.itemById(k + '_s' + ax).isVisible = on and box.value
+                i.itemById(k + '_s' + ax).isVisible = on and box.value and not (
+                    ax == 'z' and k == 'op1' and self._grip()['type'] == nm.GRIP_FIXTURE)
 
     def _op_shift(self, key):
         """(x, y, z) in cm from the op's Adjust position, or None."""
@@ -1103,6 +1104,8 @@ class OrientController(object):
         if box is None or not box.isVisible or not box.value:
             return None
         v = tuple(self.inputs.itemById(key + '_s' + ax).value for ax in 'xyz')
+        if key == 'op1' and self._grip()['type'] == nm.GRIP_FIXTURE:
+            v = (v[0], v[1], 0.0)
         return v if any(abs(x) > 1e-9 for x in v) else None
 
     def _shift_text(self, shift):
@@ -1811,7 +1814,9 @@ class OrientController(object):
             if grip['type'] == nm.GRIP_DOVETAIL:
                 dv = om.size_dovetail(plan.size[1], grip, ratio, clamp)
             elif grip['type'] == nm.GRIP_FIXTURE:
-                dv = dt.FixtureDovetail(plan.size[0], plan.size[1], grip['sizes'])
+                dv = dt.FixtureDovetail(plan.size[0], plan.size[1], grip['sizes'], moves.turned_back(
+                    self._op_shift('op1'), sum(float((st.get(p) or {}).get(a) or 0.0) for p, a in (
+                        ('adapter', 'rotation'), ('plate', 'rotation'), ('offsets', 'rot_deg')))))
             elif st and st.get('jaws'):
                 om.check_flat_clamp(self._grip_width(plan, None), clamp)
         except ValueError as ex:
@@ -2090,11 +2095,32 @@ class OrientController(object):
         design.attributes.add(ATTR, 'extra_sigs', json.dumps(self.sigs))
         return ('\n' + '\n'.join(notes)) if notes else ''
 
+    def _place_block(self, design, plan, dv):
+        """The block (and the part in it) where OP 1's Adjust position puts it on the dovetail fixture. Returns
+        a line for the message."""
+        from . import fusion_move
+        from . import xform as X
+        if not has_loose_block(design):
+            return '\nOP 1 has no X and Y parameters: this job\'s dovetail block was made by an older QuickStack.'
+        try:
+            by = fusion_move.place_block(design, self._op_shift('op1'))
+        except Exception as ex:
+            trail.step('parameters: block not linked ({})'.format(ex))
+            return '\n⚠ OP 1 can\'t be shifted on this fixture: {}. The block is in the middle.'.format(ex)
+        self._block_linked = True
+        self._op1_stock_frame = X.mul(self._op1_stock_frame, X.trans(by))    # Prep and later ops hold the block / part
+        try:
+            dt.FixtureDovetail(plan.size[0], plan.size[1], dv.sizes, by[:2])
+        except ValueError as ex:                       # the fixture sits turned some way the dialog couldn't tell
+            return '\n⚠ {}'.format(ex)
+        return ''
+
     def _link_parameters(self, design, op1):
         """Each op with a stack gets X, Y and Z parameters that move it later. Returns lines for the message."""
         from . import fusion_move, fusion_stack
         shifts, bases, notes = {}, {}, []
-        if op1 and self._grip()['type'] != nm.GRIP_FIXTURE:     # a dovetail and its pin place that block
+        block = getattr(self, '_block_linked', False)
+        if op1 and (block or self._grip()['type'] != nm.GRIP_FIXTURE):
             shifts['op1'] = self._op_shift('op1')
         for key, st in self.extra_placed.items():
             if key not in self.widths or not st.get('fixture'):
@@ -2109,7 +2135,7 @@ class OrientController(object):
                              'position.'.format('Prep' if key == 'prep' else qo.name(qo.number(key))))
                 continue
             shifts[key], bases[key] = self._op_shift(key), turn
-        notes += fusion_move.link(design, shifts, bases)
+        notes += fusion_move.link(design, shifts, bases, block)
         self._recut = self.built and moves.recut(self.last_rec.get('softjaw'), self._op_shift('op2'))
         _save(design, 'QuickStack: Prep / OP 2+ stacks')
         return ('\n' + '\n'.join(notes)) if notes else ''
@@ -2410,7 +2436,8 @@ class OrientController(object):
         keep_solid = False
         if setups and stock_occ is not None and shape == 'solid':
             names = {sk.name for sk in stock_occ.component.sketches}
-            was_solid = not names & {'Stock outline', 'Stock section (dovetail)', FIXTURE_SKETCH, 'Stock bar'}
+            was_solid = not names & {'Stock outline', 'Stock section (dovetail)', FIXTURE_SKETCH, BLOCK_SKETCH,
+                                     'Stock bar'}
             same_o = self.saved_o is not None and all(
                 abs(a - b) < 1e-6 for r1, r2 in zip(self.saved_o.rows, o.rows) for a, b in zip(r1, r2))
             if not (was_solid and same_o):
@@ -2421,6 +2448,14 @@ class OrientController(object):
             keep_solid = True
         # Check BEFORE changing anything: a stock body that setups use must never be deleted
         # (a setup left pointing at deleted bodies takes Fusion down).
+        # A dovetail block from before 0.53.4 can't move on its fixture: kept as it is while setups use it.
+        old_block = getattr(dv, 'on_fixture', False) and stock_occ is not None and \
+            any(sk.name == FIXTURE_SKETCH for sk in stock_occ.component.sketches)
+        if setups and old_block and self._op_shift('op1'):
+            _ui().messageBox('Nothing was changed.\n\nThis job\'s dovetail block was made by an older QuickStack and '
+                             'can\'t be shifted in OP 1 without replacing the stock body your setups use. Untick '
+                             'Adjust position in OP 1, or start a new job.', 'QuickStack')
+            return
         if setups and stock_occ is not None and shape != 'solid' and not _can_resize(design, plan, dv):
             _ui().messageBox('Nothing was changed.\n\nThis would replace the stock body your setups use '
                              '(the stock shape or dovetail changed). Keep the same stock shape here, or start '
@@ -2460,7 +2495,7 @@ class OrientController(object):
         m_part = adsk.core.Matrix3D.create()
         m_part.setWithArray(o.matrix16(t))
         resized = False
-        if stock_occ is not None and shape != 'solid':
+        if stock_occ is not None and shape != 'solid' and (setups or not old_block):
             trail.step('OK: resizing stock in place ({})'.format(shape))
             try:
                 resized = _resize_stock(design, plan, dv)
@@ -2478,6 +2513,7 @@ class OrientController(object):
                 return
             trail.step('OK: building stock ({})'.format(shape))
             _build_stock(design, plan, dv, self._solid(), m_part)
+        self._block_linked = False
         self._stock_how = ('\nStock resized in place: toolpath picks on it are kept.' if resized else
                            '\nStock from solid kept as it is.' if keep_solid else '')
 
@@ -2552,7 +2588,8 @@ class OrientController(object):
         saved_where = _save(design, 'QuickStack: oriented')
         stack_note, stack_err = '', None
         if stack and moved:
-            stack = with_shift(stack, self._op_shift('op1'))
+            if not getattr(dv, 'on_fixture', False):       # there the block moves, not where it's held
+                stack = with_shift(stack, self._op_shift('op1'))
             try:
                 trail.step('OK: placing stack {}'.format(stack['name']))
                 res = None
@@ -2590,6 +2627,8 @@ class OrientController(object):
                 if self._across_note('OP 1', res):
                     stack_note += '\n' + self._across_note('OP 1', res)
                 self._op1_stock_frame = res['occ']['stock']
+                if getattr(dv, 'on_fixture', False):
+                    stack_note += self._place_block(design, plan, dv)
                 trail.step('OK: saving after the stack')
                 _save(design, 'QuickStack: stack placed')
             except Exception as ex:
@@ -2778,6 +2817,12 @@ def _stock_place(design):
     """Where the job's stock sits now (identity when there is none yet)."""
     occ = _top_occ(design, STOCK_NAME)
     try:
+        if occ is not None and has_loose_block(design):       # it may sit off the middle of its fixture
+            b = occ.component.bRepBodies.item(0).boundingBox
+            by = adsk.core.Matrix3D.create()
+            by.translation = adsk.core.Vector3D.create((b.minPoint.x + b.maxPoint.x) / 2.0,
+                                                       (b.minPoint.y + b.maxPoint.y) / 2.0, 0)
+            return _mat(_mul4(_rows(occ.transform2), _rows(by)))
         return occ.transform2.copy() if occ is not None else adsk.core.Matrix3D.create()
     except Exception:
         return adsk.core.Matrix3D.create()
@@ -3203,7 +3248,7 @@ def _can_resize(design, plan, dv):
     shape = getattr(plan, 'shape', 'box')
     if shape == 'box':
         if getattr(dv, 'on_fixture', False):
-            return FIXTURE_SKETCH in sketches and dv.same_dovetail(_saved_signature(occ.component))
+            return bool({FIXTURE_SKETCH, BLOCK_SKETCH} & set(sketches)) and dv.same_dovetail(_saved_signature(occ.component))
         sk = sketches.get('Stock section (dovetail)' if dv is not None else 'Stock outline')
         if sk is None or FIXTURE_SKETCH in sketches or ('Stock section (dovetail)' in sketches) != (dv is not None):
             return False
@@ -3256,7 +3301,7 @@ def _resize_stock(design, plan, dv):
     sx, sy, sz = plan.size
     fixture = getattr(dv, 'on_fixture', False)
     if fixture:
-        sk = sketches.get(FIXTURE_SKETCH)
+        sk = sketches.get(FIXTURE_SKETCH) or sketches.get(BLOCK_SKETCH)
         if shape != 'box' or sk is None or not dv.same_dovetail(_saved_signature(comp)):
             return False
     elif shape == 'box':
@@ -3279,7 +3324,10 @@ def _resize_stock(design, plan, dv):
         _set_param(design, 'StockX', sx, 'QuickStack stock length (machine X)')
         _set_param(design, 'StockY', sy, 'QuickStack stock width (across the jaws)')
         _set_param(design, 'StockZ', sz, 'QuickStack stock height')
-        if fixture:
+        if fixture and BLOCK_SKETCH in sketches:
+            for tag, dim in block_dims(comp):                   # back to the middle; place_block moves it
+                dim.expression = moves.block_formula(tag)
+        elif fixture:
             if bool(_saved_signature(comp)[-1]) != dv.stepped:
                 trail.step('stock: {} the step beside the fixture'.format('adding' if dv.stepped else 'removing'))
                 _restep_fixture_section(sk, dv)
@@ -3324,7 +3372,8 @@ def _resize_stock(design, plan, dv):
         return False
     if fixture:
         comp.attributes.add(ATTR, SIGNATURE, json.dumps(dv.signature()))
-        _pick_lines(comp, dv, sx)                               # also adds them to a job that has none
+        if FIXTURE_SKETCH in sketches:
+            _pick_lines(comp, dv, sx)                           # also adds them to a job that has none
     occ.isGrounded = True
     return True
 
@@ -3463,7 +3512,9 @@ def _extrude_profile(comp, pts):
     return comp.features.extrudeFeatures.add(ext_in).bodies.item(0)
 
 
-FIXTURE_SKETCH = 'Stock section (dovetail fixture)'
+FIXTURE_SKETCH = 'Stock section (dovetail fixture)'      # blocks from before 0.53.4: they can't move on the fixture
+BLOCK_SKETCH = 'Stock outline (dovetail fixture)'
+BLOCK_DIM = 'QuickStack: '                              # comment of the dimensions that place the block
 CORNER_SKETCH = 'Dovetail corner lines'
 SLOT_PATH_SKETCH = 'Pin slot cutter path'
 SIGNATURE = 'fixture_dovetail'
@@ -3475,6 +3526,91 @@ def _saved_signature(comp):
         return json.loads(comp.attributes.itemByName(ATTR, SIGNATURE).value)
     except Exception:
         return None
+
+
+def has_loose_block(design):
+    """Is the stock a block that can move on its dovetail fixture?"""
+    occ = _top_occ(design, STOCK_NAME)
+    return occ is not None and any(sk.name == BLOCK_SKETCH for sk in occ.component.sketches)
+
+
+def block_dims(comp):
+    """[(moves.BLOCK_DIMS name, its parameter)] of the dimensions that place the block and its lines."""
+    out = []
+    for sk in comp.sketches:
+        if sk.name in (BLOCK_SKETCH, CORNER_SKETCH):
+            for d in sk.sketchDimensions:
+                tag = (d.parameter.comment or '')[len(BLOCK_DIM):]
+                if tag in moves.BLOCK_DIMS:
+                    out.append((tag, d.parameter))
+    return out
+
+
+def _place_dim(sk, sp, tag, upright=False):
+    """Hold a sketch point at its distance from the middle of the fixture, along X (or Y: upright)."""
+    way = adsk.fusion.DimensionOrientations
+    g = sp.geometry
+    d = sk.sketchDimensions.addDistanceDimension(
+        sk.originPoint, sp, way.VerticalDimensionOrientation if upright else way.HorizontalDimensionOrientation,
+        adsk.core.Point3D.create(g.x / 2.0 + (1.0 if upright else 0.0), g.y / 2.0 + (0.0 if upright else 1.0), 0))
+    if tag:
+        d.parameter.expression = moves.block_formula(tag)
+        d.parameter.comment = BLOCK_DIM + tag
+    return d
+
+
+def _block_outline(comp, dv, stock_x):
+    """The raw block's outline, placed from the middle of the fixture."""
+    sk = comp.sketches.add(comp.xYConstructionPlane)
+    sk.name = BLOCK_SKETCH
+    a, b = stock_x / 2.0, dv.stock_w / 2.0
+    P = adsk.core.Point3D.create
+    rect = sk.sketchCurves.sketchLines.addTwoPointRectangle(P(-a, -b, 0), P(a, b, 0))
+    rect = [rect.item(k) for k in range(rect.count)]
+    flat = lambda l: abs(l.startSketchPoint.geometry.y - l.endSketchPoint.geometry.y) < 1e-9
+    held = {c.line.entityToken for c in sk.geometricConstraints
+            if isinstance(c, (adsk.fusion.HorizontalConstraint, adsk.fusion.VerticalConstraint))}
+    for l in rect:
+        if l.entityToken not in held:
+            (sk.geometricConstraints.addHorizontal if flat(l) else sk.geometricConstraints.addVertical)(l)
+    way = adsk.fusion.DimensionOrientations
+    for l, name, orient, at in ((next(l for l in rect if flat(l)), 'StockX', way.HorizontalDimensionOrientation, P(0, -b - 1, 0)),
+                                (next(l for l in rect if not flat(l)), 'StockY', way.VerticalDimensionOrientation, P(-a - 1, 0, 0))):
+        sk.sketchDimensions.addDistanceDimension(l.startSketchPoint, l.endSketchPoint, orient,
+                                                 at).parameter.expression = name
+    corner = next(p for l in rect for p in (l.startSketchPoint, l.endSketchPoint)
+                  if p.geometry.x > 0 and p.geometry.y > 0)
+    _place_dim(sk, corner, 'x+')
+    _place_dim(sk, corner, 'y+', upright=True)
+    if sk.profiles.count != 1:
+        raise RuntimeError('The block outline did not close ({} profiles).'.format(sk.profiles.count))
+    return sk
+
+
+def _draw_block_lines(comp, dv, stock_x):
+    """The same lines as _draw_corner_lines, on dimensions, so they always run past both ends of the block."""
+    ends = dv.corner_lines(stock_x)
+    inp = comp.constructionPlanes.createInput()
+    inp.setByOffset(comp.xYConstructionPlane, adsk.core.ValueInput.createByReal(dv.depth))
+    plane = comp.constructionPlanes.add(inp)
+    plane.isLightBulbOn = False
+    sk = comp.sketches.add(plane)
+    sk.name = CORNER_SKETCH
+    pt = lambda p: sk.modelToSketchSpace(adsk.core.Point3D.create(*p))
+    held = {}                                        # side of the block: end of the first line there
+    for a, b in ends:
+        line = sk.sketchCurves.sketchLines.addByTwoPoints(pt(a), pt(b))
+        sk.geometricConstraints.addHorizontal(line)
+        _place_dim(sk, line.startSketchPoint, None, upright=True)
+        for sp, p in ((line.startSketchPoint, a), (line.endSketchPoint, b)):
+            side = 'line x+' if p[0] > 0 else 'line x-'
+            if side in held:                         # its own dimension would over-constrain the sketch
+                sk.geometricConstraints.addVerticalPoints(held[side], sp)
+            else:
+                held[side] = sp
+                _place_dim(sk, sp, side)
+    sk.areDimensionsShown = False
+    sk.isVisible = True
 
 
 def _draw(sk, segments, to3d):
@@ -3498,18 +3634,30 @@ def _draw(sk, segments, to3d):
 
 
 def _build_fixture_stock(comp, dv, height, stock_x):
-    """The stock as Prep leaves it for a dovetail fixture: cross-section along X, then the pin slot."""
+    """The stock as Prep leaves it for a dovetail fixture: the block, then the cuts beside the dovetail and
+    the pin slot. The cuts stay in the middle of the fixture; the block can move (fusion_move.place_block)."""
     ops = adsk.fusion.FeatureOperations
     extrudes = comp.features.extrudeFeatures
+    outline = _block_outline(comp, dv, stock_x)
+    body = extrudes.addSimple(outline.profiles.item(0), adsk.core.ValueInput.createByString('StockZ'),
+                              ops.NewBodyFeatureOperation).bodies.item(0)
+    outline.isVisible = False
     sk = comp.sketches.add(comp.yZConstructionPlane)
-    sk.name = FIXTURE_SKETCH
-    _draw(sk, dv.section(height), lambda p: (0, p[0], p[1]))
-    if sk.profiles.count != 1:
+    sk.name = 'Dovetail cut'
+    for ring in dv.cut_rings():
+        _draw(sk, ring, lambda p: (0, p[0], p[1]))
+    if sk.profiles.count != 2:
         raise RuntimeError('The dovetail outline did not close ({} profiles).'.format(sk.profiles.count))
-    inp = extrudes.createInput(sk.profiles.item(0), ops.NewBodyFeatureOperation)
-    inp.setSymmetricExtent(adsk.core.ValueInput.createByString('StockX'), True)
-    body = extrudes.add(inp).bodies.item(0)
+    both = adsk.core.ObjectCollection.create()
+    for k in range(2):
+        both.add(sk.profiles.item(k))
+    inp = extrudes.createInput(both, ops.CutFeatureOperation)
+    through = adsk.fusion.ThroughAllExtentDefinition.create
+    inp.setTwoSidesExtent(through(), through())
+    inp.participantBodies = [body]
+    extrudes.add(inp)
     sk.isVisible = False
+    body = comp.bRepBodies.item(0)
     slot = dv.slot()
     if slot:
         s2 = comp.sketches.add(comp.xYConstructionPlane)
@@ -3538,14 +3686,14 @@ def _build_fixture_stock(comp, dv, height, stock_x):
         comp.features.filletFeatures.add(fi)
         body = comp.bRepBodies.item(0)
     comp.attributes.add(ATTR, SIGNATURE, json.dumps(dv.signature()))
-    _pick_lines(comp, dv, stock_x)
+    _pick_lines(comp, dv, stock_x, _draw_block_lines)
     return body
 
 
-def _pick_lines(comp, dv, stock_x):
+def _pick_lines(comp, dv, stock_x, corner=None):
     """The sketches to pick for Prep's toolpaths. Only an aid: a failure here must not make the caller
     replace the stock body."""
-    for draw in (_draw_corner_lines, _draw_slot_path):
+    for draw in (corner or _draw_corner_lines, _draw_slot_path):
         try:
             draw(comp, dv, stock_x)
         except Exception:

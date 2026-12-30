@@ -6,6 +6,7 @@ part that is already in place, so there the stack's pieces are one rigid group o
 also follows OP 1's parameters, since those move the part."""
 
 import json
+import math
 
 AXES = 'XYZ'
 COMMENT = 'QuickStack: '
@@ -42,10 +43,32 @@ def along(terms, frame_rot):
 
 def stack_terms(key, base_rot, follow_op1):
     """World X, Y and Z of a later op's (or Prep's) stack. base_rot turns that op's machine axes into the
-    job's: the stack goes the other way, so the part ends up moved by the op's parameters."""
+    job's: the stack goes the other way, so the part ends up moved by the op's parameters.
+    follow_op1: False, True, or which of OP 1's axes have parameters ('XY' on a dovetail fixture)."""
+    follow = AXES if follow_op1 is True else follow_op1 or ''
     names, op1 = param_names(key), param_names('op1')
-    return [([(1.0, op1[i])] if follow_op1 else []) + [(-base_rot[i][j], names[j]) for j in range(3)]
+    return [([(1.0, op1[i])] if AXES[i] in follow else []) + [(-base_rot[i][j], names[j]) for j in range(3)]
             for i in range(3)]
+
+
+# The block on a dovetail fixture: OP1_X and OP1_Y move the block and the part, and the dovetail stays with
+# the fixture. These are the sketch dimensions, all from the middle of the fixture, that place the block.
+BLOCK_DIMS = {'x+': 'StockX / 2 + ({x})', 'y+': 'StockY / 2 + ({y})',
+              'line x+': 'StockX / 2 + 3 mm + ({x})', 'line x-': 'StockX / 2 + 3 mm - ({x})'}
+
+
+def block_formula(tag, along_block=None):
+    """The formula for one of BLOCK_DIMS. along_block: the shift's terms along the block's X and Y (moves.along),
+    or None for a block in the middle."""
+    x, y = [formula(t) for t in along_block[:2]] if along_block else ('0 mm', '0 mm')
+    return BLOCK_DIMS[tag].format(x=x, y=y)
+
+
+def turned_back(shift, degrees):
+    """The machine's (x, y) shift along a block that sits turned by `degrees`."""
+    a = math.radians(degrees)
+    x, y = (shift or (0.0, 0.0))[:2]
+    return x * math.cos(a) + y * math.sin(a), y * math.cos(a) - x * math.sin(a)
 
 
 def _clean(terms):

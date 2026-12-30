@@ -81,6 +81,21 @@ class ShapeTests(unittest.TestCase):
         self.assertAlmostEqual(wide[0][1], 1.18375)                      # as first drawn for the 16 mm one
         self.assertIsNone(dt.FixtureDovetail(7.6, 3.5, dict(DTS8, pin_x_cm=0)).slot_path())
 
+    def test_cuts_beside_the_dovetail_leave_the_same_outline(self):
+        right, left = self.dv.cut_rings()
+        self.assertTrue(closed(right) and closed(left))
+        outline = {(round(p[0], 6), round(p[1], 6)) for p, _, _ in self.dv.section(5.0)
+                   if abs(p[0]) < self.dv.land / 2 + 1e-6}
+        cut = {(round(p[0], 6), round(p[1], 6)) for ring in (right, left) for p, _, _ in ring}
+        self.assertTrue(outline <= cut)                          # dovetail, corners, land and its step
+        self.assertTrue(all(p[0] > 0 for p, _, _ in right) and all(p[0] < 0 for p, _, _ in left))
+
+    def test_block_shifted_on_the_fixture(self):
+        dt.FixtureDovetail(7.6, 3.5, DTS8, (1.0, 0.5))
+        for bad in ((0.0, 1.2), (0.0, -1.2), (-3.3, 0.0), (4.4, 0.0)):
+            with self.assertRaises(ValueError):
+                dt.FixtureDovetail(7.6, 3.5, DTS8, bad)
+
     def test_narrow_stock_has_no_step(self):
         dv = dt.FixtureDovetail(5.0, 2.0, DTS8)
         self.assertTrue(closed(dv.section(4.0)))

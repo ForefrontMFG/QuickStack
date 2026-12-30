@@ -301,15 +301,19 @@ def base_position(vise_keys):
     return fwd[0] if fwd else 'A'
 
 
-def range_keys(positions):
+RANGE_STEPS = {SEAT_STEP: '', SEAT_STEP2: '1', SEAT_STEP3: '2'}    # as Stock sits on counts a chuck's steps
+
+
+def range_keys(positions, steps=False):
     """Clamping-range names allowed for these jaw positions: each position (jaws forward) and
-    <pos>R (jaws reversed on that position), e.g. A, AR, B, BR. R alone is position R."""
+    <pos>R (jaws reversed on that position), e.g. A, AR, B, BR. R alone is position R.
+    steps (a chuck): also with the jaw step the stock sits on, e.g. A1, AR1, A2."""
     out = []
     for p in positions:
         out.append(p)
         if p != 'R':
             out.append(p + 'R')
-    return out
+    return [k + n for k in out for n in RANGE_STEPS.values()] if steps else out
 
 
 def range_key(position, turned, ranges):
@@ -321,6 +325,17 @@ def range_key(position, turned, ranges):
     if pos + 'R' in (ranges or {}):
         return pos + 'R'
     return 'R'
+
+
+def chuck_range(position, turned, seat, ranges):
+    """The range typed for a chuck's jaws where the stock sits: A for the chuck face, A1 for jaw
+    step 1, AR1 for reversed jaws on step 1. None when there isn't one for that."""
+    ranges, step = ranges or {}, RANGE_STEPS.get(seat or SEAT_STEP)
+    if step is None:
+        return None
+    if not step:
+        return ranges.get(range_key(position, turned, ranges))
+    return ranges.get((position or 'A').upper() + ('R' if turned and position != 'R' else '') + step)
 
 
 def grip_name(reversed_=False, seat=SEAT_STEP):
@@ -452,12 +467,13 @@ def validate(kind, keys):
     return errs
 
 
-_RANGE_RE = re.compile(r'([A-Za-z]+)\s*:?\s*([\d.]+)\s*(?:-|–|to)\s*([\d.]+)')
+_RANGE_RE = re.compile(r'([A-Za-z]+(?:[12](?=[\s:]))?)\s*:?\s*([\d.]+)\s*(?:-|–|to)\s*([\d.]+)')
 
 
 def parse_ranges(text):
     """'A 8.3-78, R 60.3-128' (mm) -> {'A': (0.83, 7.8), 'R': (6.03, 12.8)} in cm. A position
-    followed by R is that position with the jaws reversed: 'A 0-60, AR 50-110, B 40-100, BR 90-150'."""
+    followed by R is that position with the jaws reversed: 'A 0-60, AR 50-110, B 40-100, BR 90-150'.
+    A number after it is a chuck's jaw step: 'A 0-110, A1 30-120'."""
     out = {}
     for pos, lo, hi in _RANGE_RE.findall(text or ''):
         lo, hi = float(lo) / 10.0, float(hi) / 10.0

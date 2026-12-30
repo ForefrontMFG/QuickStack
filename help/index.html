@@ -259,7 +259,7 @@
           <li>Z minus pushes a bar down into a collet. Z plus holds the part up on spacers or parallels (they aren't drawn).</li>
           <li>A zero on the plate stays where it is on the machine.</li>
           <li>On hard jaws a shift across the jaws takes the part off their middle: the message after Build says so. With soft jaws, run <a href="#softjaws">Soft Jaws</a> again after a shift.</li>
-          <li>It isn't shown on a dovetail fixture in OP 1, where the dovetail and pin place the block.</li>
+          <li>On a dovetail fixture, OP 1's X and Y slide the block and the part, and the dovetail, pin slot and guide lines stay with the fixture. Prep then cuts them off center in the block, so generate Prep's toolpaths again after a change. There is no Z: the block sits on the top of the fixture. A job whose dovetail block was made before 0.53.4 needs a new job for this.</li>
         </ul>
         <p><b>Move it after the job is built.</b> Build also makes these as parameters of the job: <b>OP1_X</b>, <b>OP1_Y</b>, <b>OP1_Z</b>, then <b>OP2_X</b> and so on for every op with a stack (<b>Prep_X</b> for Prep). Change them in <b>Modify &gt; Change Parameters</b> and the job moves right away, no Build needed.</p>
         <ul>
@@ -735,7 +735,7 @@
           <li><b>Stock in Orient Part</b>: a cylinder, <b>Standing on Z</b>. The jaws close on its diameter. A round solid you pick works too.</li>
           <li><b>OP 2 and later</b>: the jaws close on the part's full width. If they grip a smaller diameter, type it in <b>Jaws close on</b>.</li>
           <li><b>Base jaws that slide</b>: if you want them to move with the jaws, make one base jaw its own file with <code>FM_Bolt</code> where the top jaw bolts on (Z up, X toward the center of the chuck). Register it as a <b>Sliding carrier</b>, then pick it when you register the chuck. One goes under every jaw.</li>
-          <li><b>Clamping range</b>: diameters, for the jaw picked under <b>Range above is for</b>, sitting on the chuck face. Other jaws and steps aren't checked.</li>
+          <li><b>Clamping range</b>: diameters, for the jaw picked under <b>Range above is for</b>, one for each place the stock can sit: <code>A 0-110, A1 30-120</code> is 0 to 110&nbsp;mm on the chuck face and 30 to 120&nbsp;mm on jaw step 1. Reversed jaws are <code>AR</code> and <code>AR1</code>. A step with no range, and other jaws, aren't checked.</li>
         </ul>
         <p>Soft jaws on a chuck aren't supported yet, and Rig doesn't have a chuck type: add the <a href="#names">joint origins</a> by hand.</p>
       </div>

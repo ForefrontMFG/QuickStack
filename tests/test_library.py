@@ -151,7 +151,12 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(tuple(self.lib.clamp_range(s)), (3.0, 12.0))
         s['jaws']['seat'] = nm.SEAT_STEP2
         self.assertIsNone(self.lib.clamp_range(s))
-        s['jaws']['seat'] = nm.SEAT_STEP
+        self.lib.item('urn:chuck')['ranges_cm'] = nm.parse_ranges('A 0-110, A1 30-120, AR1 50-140')
+        self.assertEqual(tuple(self.lib.clamp_range(s)), (3.0, 12.0))
+        s['jaws']['reversed'] = True
+        self.assertEqual(tuple(self.lib.clamp_range(s)), (5.0, 14.0))
+        s['jaws'].update(reversed=False, seat=nm.SEAT_STEP)
+        self.assertEqual(tuple(self.lib.clamp_range(s)), (0.0, 11.0))
         self.lib.item('urn:chuck')['range_jaw'] = 'urn:other'
         self.assertIsNone(self.lib.clamp_range(s))
 

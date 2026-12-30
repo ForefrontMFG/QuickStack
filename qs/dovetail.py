@@ -35,6 +35,7 @@ SLOT_R = 0.1                    # slot corners: wall to flare, flare to dovetail
 MIN_WALL = 0.1                  # least stock beside the dovetail and past the slot
 SLOT_CUTTER = 0.3175            # the end mill that roughs the pin slot (1/8")
 PLUNGE_CLEAR = 0.1              # it plunges this far clear of the dovetail's widest edge
+CUT_PAST = 30.0                 # the cut beside the dovetail runs this far out, past any block
 LINE_PAST = 0.3                 # the corner lines for picking run this far past the stock
 
 # What Register asks for: key, label, start value, tooltip.
@@ -88,7 +89,8 @@ class FixtureDovetail(object):
 
     on_fixture = True
 
-    def __init__(self, stock_x, stock_y, sizes):
+    def __init__(self, stock_x, stock_y, sizes, shift=(0.0, 0.0)):
+        """shift: (x, y) the block sits off the middle of the fixture (OP 1's Adjust position)."""
         s = clean(sizes)
         self.sizes = s
         self.stock_w = stock_y
@@ -105,6 +107,16 @@ class FixtureDovetail(object):
             if stock_x < need:
                 raise ValueError('This stock is {:.1f} mm long; the pin slot needs {:.1f} mm.'.format(
                     stock_x * 10, need * 10))
+        self.shift = (float(shift[0]), float(shift[1]))
+        if stock_y / 2.0 - abs(self.shift[1]) < self.top / 2.0 + MIN_WALL - 1e-9:
+            raise ValueError('OP 1 is shifted too far across: the dovetail would run out of the side of the block.')
+        if self.pin_x:
+            slot = SLOT_W / 2.0 + _flare() + MIN_WALL
+            if self.pin_x + slot > stock_x / 2.0 + self.shift[0] + 1e-9 or \
+                    self.pin_x - slot < -stock_x / 2.0 + self.shift[0] - 1e-9:
+                raise ValueError('OP 1 is shifted too far along: the pin slot would run out of the end of the block.')
+        elif abs(self.shift[0]) > stock_x / 2.0 - MIN_WALL:
+            raise ValueError('OP 1 is shifted too far along: the block would not be on the fixture.')
         if min(stock_x, stock_y) < self.land:
             self.warnings.append('The stock is smaller than the top of the fixture ({:.1f} mm): keep tools clear '
                                  'of it.'.format(self.land * 10))
@@ -148,6 +160,17 @@ class FixtureDovetail(object):
         flip = lambda p: None if p is None else (-p[0], p[1])
         other = [(flip(q), flip(p), flip(m)) for p, q, m in reversed(half)]
         return half + [(pts[-1], flip(pts[-1]), None)] + other + [(flip(pts[0]), pts[0], None)]
+
+    def cut_rings(self):
+        """What Prep cuts away beside the dovetail, as two closed outlines [(p, q, mid)] in (y, z), one for
+        each side. They run far past the block, so the block can sit anywhere on the fixture."""
+        side = self.section(1.0)[:4]                                 # bottom of the dovetail up to the land
+        h, half, low = self.depth, self.land / 2.0, -1.0
+        pts = [side[-1][1], (half, h), (half, h + RELIEF), (CUT_PAST, h + RELIEF), (CUT_PAST, low),
+               (self.top / 2.0, low), side[0][0]]
+        right = side + [(pts[k], pts[k + 1], None) for k in range(len(pts) - 1)]
+        flip = lambda p: None if p is None else (-p[0], p[1])
+        return [right, [(flip(q), flip(p), flip(m)) for p, q, m in reversed(right)]]
 
     def corner_lines(self, stock_x):
         """[(start, end)] in (x, y, z): where each side of the dovetail meets the land, LINE_PAST beyond both

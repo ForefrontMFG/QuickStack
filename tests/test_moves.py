@@ -7,6 +7,7 @@ import unittest
 from unittest import mock
 
 from qs import moves
+from qs import names as nm
 from qs import xform as X
 from qs.library import saved_shift
 from standin import FusionStandIn
@@ -125,7 +126,7 @@ class Parameters(FusionStandIn):
                 mock.patch.object(self.fm, '_ground_pieces') as ground, mock.patch.object(self.fm, '_drop_params') as drop, \
                 mock.patch.object(self.fm, '_link_stack', side_effect=stack):
             notes = self.fm.link(self.design(), {'op1': None, 'op2': None, 'op3': None}, {'op2': 0, 'op3': 0})
-        self.assertEqual((len(notes), done), (1, [('op3', True)]))
+        self.assertEqual((len(notes), done), (1, [('op3', 'XYZ')]))
         self.assertEqual(ground.call_args[0][1], 'op2')
         self.assertNotIn('op3', [c[0][1] for c in drop.call_args_list])
 
@@ -153,6 +154,68 @@ class Reminder(FusionStandIn):
         self.assertTrue(ctl.return_value.build.called, self.boxes)
         self.assertEqual(len(self.boxes), 1)
         self.assertIn('OP 2 has moved', self.boxes[0])
+
+
+class EveryOp(FusionStandIn):
+    def controller(self, grip):
+        fj, c = self.load('fusion_job'), None
+        c = fj.OrientController.__new__(fj.OrientController)
+        c.built, c.last_rec, c.extra_placed, c.widths, c.held_frames, c.lib = False, {}, {}, {}, {}, mock.MagicMock()
+        c._grip, c._op_shift = (lambda: {'type': grip}), (lambda key: None)
+        return fj, c
+
+    def test_op1_gets_parameters_without_a_shift(self):
+        for grip, block, want in ((nm.GRIP_FLAT, False, {'op1': None}), (nm.GRIP_FIXTURE, True, {'op1': None}),
+                                  (nm.GRIP_FIXTURE, False, {})):          # the last: a block that can't move
+            fj, c = self.controller(grip)
+            c._block_linked = block
+            fm = self.load('fusion_move')
+            with mock.patch.object(fm, 'link', return_value=[]) as link, mock.patch.object(fj, '_save'):
+                c._link_parameters(mock.MagicMock(), True)
+            self.assertEqual(link.call_args[0][1], want, grip)
+
+    def test_adjust_position_has_no_z_on_a_dovetail_fixture(self):
+        for grip, shown in ((nm.GRIP_FLAT, True), (nm.GRIP_FIXTURE, False)):
+            fj, c = self.controller(grip)
+            rows = {}
+            c.inputs = mock.MagicMock()
+            c.inputs.itemById.side_effect = lambda k: rows.setdefault(k, mock.MagicMock())
+            c._later, c._jaw_rows, c._stack = (lambda: []), (lambda *a: None), (lambda: {'fixture': 'f'})
+            c._extra_stack = lambda k: None
+            c._shift_visibility()
+            self.assertTrue(rows['op1_adj'].isVisible)
+            self.assertTrue(rows['op1_sx'].isVisible)
+            self.assertEqual(bool(rows['op1_sz'].isVisible), shown, grip)
+
+
+class BlockOnADovetailFixture(unittest.TestCase):
+    def at(self, tag, shift, degrees):
+        """What the formula says, in cm, for a 10 x 6 cm block."""
+        c, s = math.cos(math.radians(degrees)), math.sin(math.radians(degrees))
+        along = moves.along(moves.stock_terms()[:2] + [[]], [[c, -s, 0], [s, c, 0], [0, 0, 1]])
+        text = moves.block_formula(tag, along).replace('3 mm', '0.3').replace('0 mm', '0')
+        return eval(text, {'StockX': 10.0, 'StockY': 6.0, 'OP1_X': shift[0], 'OP1_Y': shift[1]})
+
+    def test_the_block_moves_and_the_dovetail_does_not(self):
+        self.assertAlmostEqual(self.at('x+', (0.5, 0.2), 0), 5.5)
+        self.assertAlmostEqual(self.at('y+', (0.5, 0.2), 0), 3.2)
+        self.assertAlmostEqual(self.at('line x+', (0.5, 0.2), 0), 5.8)     # still 3 mm past both ends
+        self.assertAlmostEqual(self.at('line x-', (0.5, 0.2), 0), 4.8)
+        self.assertEqual(moves.block_formula('x+'), 'StockX / 2 + (0 mm)')
+
+    def test_a_turned_fixture_shifts_along_the_machine(self):
+        for deg in (90, 180, 270, 30):
+            dx, dy = moves.turned_back((0.5, 0.2), deg)
+            self.assertAlmostEqual(self.at('x+', (0.5, 0.2), deg), 5.0 + dx, places=5)
+            self.assertAlmostEqual(self.at('y+', (0.5, 0.2), deg), 3.0 + dy, places=5)
+        self.assertAlmostEqual(moves.turned_back((0.5, 0.0), 90)[1], -0.5)
+
+    def test_later_stacks_follow_only_the_axes_op1_has(self):
+        ident = [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
+        names = [n for t in moves.stack_terms('prep', ident, 'XY') for _, n in t]
+        self.assertIn('OP1_Y', names)
+        self.assertNotIn('OP1_Z', names)
+        self.assertIn('OP1_Z', [n for t in moves.stack_terms('prep', ident, True) for _, n in t])
 
 
 if __name__ == '__main__':

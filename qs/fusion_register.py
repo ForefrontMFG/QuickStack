@@ -358,7 +358,7 @@ def _build(cmd):
     rng.tooltip = ('Per jaw position, as the vendor lists it, e.g. "A 8.3-78, R 60.3-128" '
                    '(A = jaws forward, R = jaws reversed). With more than one position (e.g. a carrier '
                    'with two jaw positions), add R to a position for its reversed range: '
-                   '"A 0-60, AR 50-110, B 40-100, BR 90-150". For dovetail jaws this is the dovetail width.')
+                   '"A 0-60, AR 50-110, B 40-100, BR 90-150". On a chuck, add the jaw step: "A 0-110, A1 30-120". For dovetail jaws this is the dovetail width.')
     rj = inputs.addDropDownCommandInput('range_jaw', 'Range above is for', adsk.core.DropDownStyles.TextListDropDownStyle)
     rj.tooltip = 'The jaw the clamping range you typed is for, usually the vendor\'s hard jaw.'
     rj.tooltipDescription = ('Other jaws grip closer to or further from their bolts, so on the same vise they '
@@ -529,7 +529,7 @@ def _problems(inputs, state):
             car = inputs.itemById('carriage').selectedItem
             car_keys = state.get('carriage_keys', {}).get(car.name) if kind == nm.VISE and car else None
             positions = nm.vise_positions(state['fm_keys'], car_keys)
-            missing = [p for p in ranges if p not in nm.range_keys(positions)]
+            missing = [p for p in ranges if p not in nm.range_keys(positions, kind == nm.CHUCK)]
             if missing:
                 errs.append('Clamping range for jaw position {}, but the jaw positions here are {} '
                             '(add R for reversed jaws, e.g. AR). A carrier\'s extra positions count once '

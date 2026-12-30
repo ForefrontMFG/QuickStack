@@ -377,7 +377,7 @@ class Library(object):
         if kind in nm.JAWED and ranges_cm:
             ce = self.item(carriage) if kind == nm.VISE and carriage else None
             positions = nm.vise_positions(joint_origins, (ce or {}).get('joint_origins'))
-            allowed = nm.range_keys(positions)
+            allowed = nm.range_keys(positions, kind == nm.CHUCK)
             for pos in ranges_cm:
                 if pos not in allowed:
                     errs.append('Clamping range given for jaw position {}, but this {} has no position {} '
@@ -738,16 +738,17 @@ class Library(object):
         jaws = stack.get('jaws') or {}
         ranges = holder.get('ranges_cm') or {}
         turned = bool(jaws.get('reversed')) or jaws.get('position') == 'R'
+        seat, ref = jaws.get('seat') or nm.SEAT_STEP, holder.get('range_jaw')
+        if holder.get('kind') == nm.CHUCK:
+            # Only for the jaw it was typed for, where it was typed for (the chuck face or a step).
+            # Others aren't worked out here: no range, so nothing is refused by mistake.
+            own = nm.chuck_range(jaws.get('position'), turned, seat, ranges)
+            own = tuple(own) if own and ref in (None, jaws.get('urn')) else None
+            return own, own
         entered = ranges.get(nm.range_key(jaws.get('position'), turned, ranges))
         if not entered:
             return None, None
-        entered, ref = tuple(entered), holder.get('range_jaw')
-        seat = jaws.get('seat') or nm.SEAT_STEP
-        if holder.get('kind') == nm.CHUCK:
-            # Only for the jaw it was typed for, at the chuck face. Another jaw or step has its own
-            # diameters, which aren't worked out here: no range, so nothing is refused by mistake.
-            own = entered if ref in (None, jaws.get('urn')) and seat == nm.SEAT_STEP else None
-            return own, own
+        entered = tuple(entered)
         if ref and ref == jaws.get('urn') and seat in (nm.SEAT_STEP, nm.SEAT_BASE_TOP):
             return entered, entered                     # the vendor's own numbers, as they are
         return entered, RE.shifted(entered, (self.item(ref) or {}).get('reach_cm'),
