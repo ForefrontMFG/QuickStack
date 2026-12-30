@@ -494,6 +494,59 @@ class PiecesFreedBeforeTheyMove(FusionStandIn):
         self.assertEqual(did, ['free'] * 3 + ['transform2', 'isGrounded'] * 3)
 
 
+class SoftJawSetupAtBuild(FusionStandIn):
+    """Build makes the OP2 Softjaws setup before the jaws are cut."""
+    def build(self, soft, kept=False, waiting=False, ops=0, same_stack=True):
+        fs, group = self.load('fusion_setup'), mock.MagicMock()
+        group.name = 'Workholding Op2:1'
+        body = mock.MagicMock()
+        body.assemblyContext.fullPathName = 'X:1+Workholding Op2{}:1+Jaw:1'.format('' if same_stack else ' (old 1)')
+        setup = mock.MagicMock(models=[body]) if kept else None
+        if setup:
+            setup.allOperations.count = ops
+        design = mock.MagicMock()
+        design.attributes.itemByName.return_value = mock.MagicMock() if waiting else None
+        with mock.patch.object(fs, '_cam'), mock.patch.object(fs, 'find_setup', return_value=setup), \
+                mock.patch.object(self.load('fusion_stack'), '_group', return_value=group), \
+                mock.patch.object(fs, 'build_softjaw_setup', return_value=[]) as made:
+            fs.softjaw_setup_after_build(design, soft)
+        return made.called, bool(setup and setup.deleteMe.called)
+
+    def test_made_for_soft_jaws_only(self):
+        self.assertEqual(self.build(True), (True, False))
+        self.assertEqual(self.build(False), (False, False))
+
+    def test_follows_a_stack_change_until_the_jaws_are_cut(self):
+        self.assertEqual(self.build(True, kept=True, waiting=True), (False, False))
+        self.assertEqual(self.build(True, kept=True, waiting=True, same_stack=False), (True, True))
+        self.assertEqual(self.build(False, kept=True, waiting=True), (False, True))
+
+    def test_never_touches_a_cut_or_programmed_one(self):
+        self.assertEqual(self.build(False, kept=True, same_stack=False), (False, False))
+        self.assertEqual(self.build(False, kept=True, waiting=True, ops=2, same_stack=False), (False, False))
+
+
+class SoftJawsShowsItsOp(FusionStandIn):
+    def show(self, only):
+        """OP 2's stack was hidden by Build; what shows when Soft Jaws runs."""
+        fs = self.load('fusion_stack')
+        groups = {'op1': mock.MagicMock(isLightBulbOn=True), 'op2': mock.MagicMock(isLightBulbOn=False)}
+        with mock.patch.object(fs, '_group', side_effect=lambda d, create, key: groups.get(key)):
+            fs.show_op(None, 'op2', only)
+        return sorted(k for k, g in groups.items() if g.isLightBulbOn)
+
+    def test_op2_always_shows(self):
+        """Hidden jaws were left out of the OP2 Softjaws setup, so it was never made."""
+        self.assertEqual(self.show(False), ['op1', 'op2'])
+        self.assertEqual(self.show(True), ['op2'])
+
+    def test_shown_before_the_jaws_are_used(self):
+        import inspect
+        src = inspect.getsource(self.load('fusion_softjaw')._Controller.execute)
+        self.assertLess(src.index('show_op('), src.index('cut_jaws('))
+        self.assertLess(src.index('show_op('), src.index('build_softjaw_setup('))
+
+
 class FirstOpShowing(FusionStandIn):
     def show(self, on, new):
         """on: {op key: is it showing}; what shows after Build added `new`."""

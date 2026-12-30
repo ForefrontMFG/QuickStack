@@ -823,7 +823,7 @@ class OrientController(object):
             if n == 2:
                 tpl_dd('softjaw', 'Jaw cut').tooltip = (
                     'Toolpath template for cutting the soft jaws themselves, not the part. Used in the '
-                    'OP2 Softjaws setup that the Soft Jaws command makes.\n'
+                    'OP2 Softjaws setup, once Soft Jaws has cut the pocket.\n'
                     'The Template above is for machining the part in OP 2. An existing setup is not changed.')
             start = sjaw.start_gap(self.last_rec, k, self.built)
             jg = i.addValueInput(k + '_gap', 'Jaw gap', units, adsk.core.ValueInput.createByReal(start or 0.0))
@@ -2795,6 +2795,16 @@ class OrientController(object):
                                                               else prep_choice))
                     except Exception as ex:
                         res['Prep'] = res['Prep'] + ['Prep toolpaths not filled: {}'.format(ex)]
+                try:
+                    from . import fusion_softjaw
+                    soft = _soft_stack(self.lib, placed.get('op2'))
+                    made = fusion_setup.softjaw_setup_after_build(
+                        design, soft, fusion_softjaw.cutting_zero(design, self.lib, placed['op2']) if soft else None)
+                    if made is not None:
+                        res[fusion_setup.SOFTJAW_SETUP_NAME] = made + ['Run Soft Jaws to cut the pocket.']
+                except Exception as ex:
+                    fusion_setup.clear_api_error()
+                    res[fusion_setup.SOFTJAW_SETUP_NAME] = ['Not made: {}. Soft Jaws will make it.'.format(ex)]
                 setup_note = '\nSetups: ' + ', '.join(res)
                 todo = [n for v in res.values() for n in v if n.startswith(('Run Soft Jaws', 'Prep toolpaths updated',
                                                                          'Template toolpaths added',
@@ -3096,12 +3106,13 @@ def _fmt_matrix(mx):
 
 
 def _center_view(design):
-    """Center the stack, stock and part in the window (not the whole machine), looking from the same side."""
+    """Center the stack, stock and part in the window (not the whole machine), seen from above the active
+    setup."""
     try:
         if _app().activeDocument == design.parentDocument:
             adsk.doEvents()                            # hidden stacks are gone from the view first
-            from . import fusion_pictures
-            fusion_pictures.center_on_job(design)
+            from . import fusion_pictures, fusion_setup
+            fusion_pictures.center_on_job(design, fusion_setup.active_axes())
     except Exception as ex:
         trail.step('view not centered ({})'.format(ex))
 

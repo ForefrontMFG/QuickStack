@@ -287,15 +287,31 @@ def find_setup(cam, name):
 
 
 def activate_op(key):
-    """Make Prep's or OP 1's setup the active one: Fusion shows the active setup's machine, and leaves the last
-    setup made active."""
+    """Make this setup (key: prep, op1 or softjaw) the active one: Fusion shows the active setup's machine,
+    and leaves the last setup made active."""
     try:
-        setup = find_setup(_cam(adsk.core.Application.get()), PREP_NAME if key == 'prep' else OP1_NAME)
+        setup = find_setup(_cam(adsk.core.Application.get()),
+                           {'prep': PREP_NAME, 'softjaw': SOFTJAW_SETUP_NAME}.get(key, OP1_NAME))
         if setup is not None and not setup.isActive:
             setup.activate()
     except Exception as ex:
         trail.step('setups: {} not made active ({})'.format(key, ex))
         clear_api_error()
+
+
+def active_axes():
+    """The active setup's X, Y and Z directions in the job, or None."""
+    try:
+        cam = _cam(adsk.core.Application.get())
+        setup = next((s for s in cam.setups if s.isActive), None) if cam else None
+        if setup is None:
+            return None
+        m = setup.workCoordinateSystem.asArray()
+        return [(m[k], m[k + 4], m[k + 8]) for k in range(3)]
+    except Exception as ex:
+        trail.step('setups: no axes for the view ({})'.format(ex))
+        clear_api_error()
+        return None
 
 
 def _setup_input(cam):
@@ -1650,13 +1666,93 @@ def write_workholding(design, lib, stacks):
     return out
 
 
-def build_softjaw_setup(design, zero=None):
+# On the job while the OP2 Softjaws setup Build made still has uncut jaws: no toolpaths until they're cut.
+JAWS_WAITING = 'softjaw_waiting'
+
+
+def _uses_stack(setup, group):
+    """True when all of this setup's models are pieces of that stack (not of one that was swapped out)."""
+    try:
+        paths = ['+' + m.assemblyContext.fullPathName + '+' for m in setup.models]
+        return bool(paths) and all('+' + group.name + '+' in p for p in paths)
+    except Exception:
+        return False
+
+
+def softjaw_setup_after_build(design, soft, zero=None):
+    """Build's part of the OP2 Softjaws setup. soft: OP 2 is on soft jaws, so the setup is made now, without
+    toolpaths; Soft Jaws adds those once there's a pocket. One still waiting for its jaws to be cut, with no
+    toolpaths in it, follows a change of stack: made again, or taken out when OP 2 isn't on soft jaws any more.
+    Returns notes, or None when there's no new setup."""
+    from . import fusion_stack, fusion_templates as ft
+    cam = _cam(adsk.core.Application.get())
+    kept = find_setup(cam, ft.SOFTJAW_SETUP)
+    if kept is not None:
+        waiting = design.attributes.itemByName('QuickStack', JAWS_WAITING)
+        group = fusion_stack._group(design, create=False, key='op2')
+        if waiting is None or kept.allOperations.count or (soft and _uses_stack(kept, group)):
+            return None
+        trail.step('softjaw setup: OP 2 changed before its jaws were cut, taking the empty setup out')
+        kept.deleteMe()
+        waiting.deleteMe()
+    if not soft:
+        return None
+    was = next((s for s in cam.setups if s.isActive), None)
+    notes = build_softjaw_setup(design, zero, cut=False)
+    if was is not None:
+        was.activate()
+    return notes
+
+
+def _softjaw_toolpaths(cam, setup, design, notes):
+    """The Jaw cut template (or the parent job's operations) in the OP2 Softjaws setup."""
+    from . import fusion_templates as ft
+    url = None if ft.apply_captured(setup, design, 'softjaw', notes) else ft.job_choices(design).get('softjaw')
+    if url == ft.PARENT:
+        url = None
+    if url:
+        # Not generated here: generating this setup's toolpaths inside Soft Jaws has crashed
+        # Fusion twice. With Settings > Defaults > Toolpaths on Yes, after the dialog closes.
+        if ft.apply(cam, setup, url, False, notes):
+            gen = ft.generate_on()
+            notes.append(ft.added_note(ft.SOFTJAW_SETUP, gen))
+            if gen:
+                ft.queue_generate(ft.SOFTJAW_SETUP)
+
+
+def _jaws_now_cut(design):
+    """The setup Build made has its pocket now: add its toolpaths once the dialog has closed (changing a setup
+    that's already there inside a command has crashed Fusion). Returns notes."""
+    from . import fusion_templates as ft
+    if not ft.job_choices(design).get('softjaw') and ft.captured_for(design, 'softjaw')[0] is None:
+        return []
+
+    def fill():
+        app = adsk.core.Application.get()
+        notes = []
+        try:
+            cam = _cam(app)
+            setup = find_setup(cam, ft.SOFTJAW_SETUP)
+            if setup is not None and not setup.allOperations.count:
+                _softjaw_toolpaths(cam, setup, design, notes)
+        except Exception as ex:
+            clear_api_error()
+            notes.append('OP2 Softjaws: toolpaths not added ({}).'.format(ex))
+        if notes:
+            app.userInterface.messageBox('\n'.join(notes), 'QuickStack Soft Jaws')
+    queue_call(fill)
+    return ['toolpaths are added after you close this message.']
+
+
+def build_softjaw_setup(design, zero=None, cut=True):
     """Create the OP2 Softjaws setup (after OP 2 in the list) for cutting the jaws: model = the
     cut soft jaws, stock = their box, WCS = model box top center, or with `zero` (WCS choice, work
     offset; library.softjaw_zero) the same point on the plate and offset as OP 1, fixtures = the rest of the
     OP 2 stack, machine = OP 2's, toolpaths from the template picked in New Job. An existing
-    one is left as it is, except that toolpaths it never had are generated (not while an old OP 2
-    stack is still in the job: the setup may be on its jaws). Returns notes."""
+    one is left as it is (Build's, made before the jaws were cut, gets its toolpaths now), except that
+    toolpaths it never had are generated (not while an old OP 2
+    stack is still in the job: the setup may be on its jaws). cut: the jaws have their
+    pocket; without it no toolpaths are added. Returns notes."""
     from . import fusion_stack, fusion_templates as ft
     from .fusion_register import load_config
     app = adsk.core.Application.get()
@@ -1665,6 +1761,14 @@ def build_softjaw_setup(design, zero=None):
     if cam is None:
         return ['OP2 Softjaws: could not open Manufacture.']
     kept = find_setup(cam, ft.SOFTJAW_SETUP)
+    waiting = design.attributes.itemByName('QuickStack', JAWS_WAITING)
+    if kept is not None and waiting is not None:
+        if not cut:
+            return []
+        if _uses_stack(kept, fusion_stack._group(design, create=False, key='op2')):
+            waiting.deleteMe()
+            if not kept.allOperations.count:
+                return _jaws_now_cut(design)
     if kept is not None:
         if fusion_stack.has_retired(design, 'op2'):
             # Its model may still be the old, hidden jaws: toolpaths on those look fine and are wrong.
@@ -1684,8 +1788,11 @@ def build_softjaw_setup(design, zero=None):
         occ = native.createForAssemblyContext(group)
         a = native.attributes.itemByName(fusion_stack.ATTR, fusion_stack.ROLE_ATTR)
         (jaws if a and a.value.startswith('jaw') else rest).append(occ)
+    shown = group.isLightBulbOn
+    group.isLightBulbOn = True                       # in a hidden stack no jaw counts as visible
     jaw_bodies = [b for o in jaws for b in _bodies(o) if b.isVisible]
     if not jaw_bodies:
+        group.isLightBulbOn = shown
         return ['OP2 Softjaws: no soft jaw bodies found in the OP 2 stack.']
     trail.step('softjaw setup: creating with {} jaw bodies'.format(len(jaw_bodies)))
     inp = _setup_input(cam)
@@ -1696,6 +1803,8 @@ def build_softjaw_setup(design, zero=None):
     except Exception as ex:
         clear_api_error(cam)
         raise RuntimeError('Fusion would not create the {} setup ({}).'.format(ft.SOFTJAW_SETUP, ex))
+    finally:
+        group.isLightBulbOn = shown
     # Left at the end of the list on purpose: OP 2's stock is "from preceding setup", so a setup
     # placed right above OP 2 would become OP 2's stock (and moving it there crashed Fusion).
     op2 = find_setup(cam, OP2_NAME)
@@ -1724,16 +1833,9 @@ def build_softjaw_setup(design, zero=None):
                 _assign_machine(setup, op2.machine, notes)
         except Exception:
             pass
-    url = None if ft.apply_captured(setup, design, 'softjaw', notes) else ft.job_choices(design).get('softjaw')
-    if url == ft.PARENT:
-        url = None
-    if url:
-        # Not generated here: generating this setup's toolpaths inside Soft Jaws has crashed
-        # Fusion twice. With Settings > Defaults > Toolpaths on Yes, after the dialog closes.
-        if ft.apply(cam, setup, url, False, notes):
-            gen = ft.generate_on()
-            notes.append(ft.added_note(ft.SOFTJAW_SETUP, gen))
-            if gen:
-                ft.queue_generate(ft.SOFTJAW_SETUP)
+    if cut:
+        _softjaw_toolpaths(cam, setup, design, notes)
+    else:
+        design.attributes.add('QuickStack', JAWS_WAITING, '1')
     trail.step('softjaw setup: done')
     return notes

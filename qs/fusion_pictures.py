@@ -98,9 +98,9 @@ def corner_view(design, viewport=None):
     _room_for_picture(vp)
 
 
-def center_on_job(design, viewport=None, margin=1.25):
-    """Center the design's visible pieces (stack, stock, part) in the window, looking from the same side.
-    Not Fusion's fit: in Manufacture that fits the whole machine."""
+def center_on_job(design, axes=None, viewport=None, margin=1.25):
+    """Center the design's visible pieces (stack, stock, part) in the window, looking from the same side,
+    or from above the active setup (axes: its X, Y, Z in the job) if that was its underside. Not Fusion's fit: in Manufacture that fits the whole machine."""
     vp = viewport or adsk.core.Application.get().activeViewport
     box = _box(design)
     if box is None:
@@ -110,7 +110,13 @@ def center_on_job(design, viewport=None, margin=1.25):
     look = cam.eye.vectorTo(cam.target)
     away = look.length
     look.normalize()
-    right = look.crossProduct(cam.upVector)
+    up = cam.upVector
+    if axes:
+        up.normalize()
+        eye, top = pic.side_to_see([-v for v in look.asArray()], up.asArray(), axes, VIEW_DIR)
+        look = adsk.core.Vector3D.create(*[-v for v in eye])
+        up = adsk.core.Vector3D.create(*top)
+    right = look.crossProduct(up)
     right.normalize()
     up = right.crossProduct(look)
     w, h = pic.framed(box[0], box[1], right.asArray(), up.asArray())

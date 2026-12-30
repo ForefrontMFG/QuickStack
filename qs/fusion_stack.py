@@ -97,6 +97,15 @@ def show_first(design, new):
     return first
 
 
+def show_op(design, key, only=False):
+    """Show this op's stack (a Build may have hidden it: jaws that don't show aren't taken into a setup).
+    only: hide the other ops' stacks."""
+    for k in GROUP_NAMES:
+        g = _group(design, create=False, key=k)
+        if g is not None and (k == key or only):
+            g.isLightBulbOn = k == key
+
+
 def has_retired(design, key):
     """True while an old stack of this setup, taken out of use by retire_stack, is still in the job."""
     for occ in design.rootComponent.occurrences:

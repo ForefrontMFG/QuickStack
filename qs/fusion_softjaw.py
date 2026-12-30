@@ -691,6 +691,15 @@ def _volume(bodies):
 
 # ------------------------------------------------------------------ command
 
+def cutting_zero(design, lib, stack):
+    """(WCS choice, work offset) for the OP2 Softjaws setup, or None for the top of the jaws."""
+    from . import fusion_setup
+    from . import defaults as qd
+    from .fusion_register import load_config
+    machine = lib.machines.get(stack.get('machine'))
+    return softjaw_zero(_job(design), machine, fusion_setup.op1_offset_now(), qd.op1_wcs(machine, load_config()))
+
+
 class _Controller(object):
     def __init__(self, cmd):
         self.cmd = cmd
@@ -757,12 +766,7 @@ class _Controller(object):
 
     def _zero(self):
         """(WCS choice, work offset) for the OP2 Softjaws setup, or None for the top of the jaws."""
-        from . import fusion_setup
-        from . import defaults as qd
-        from .fusion_register import load_config
-        return softjaw_zero(_job(self.design), self.lib.machines.get(self.stack.get('machine')),
-                            fusion_setup.op1_offset_now(),
-                            qd.op1_wcs(self.lib.machines.get(self.stack.get('machine')), load_config()))
+        return cutting_zero(self.design, self.lib, self.stack)
 
     def _link(self, opening, held, shift):
         """OP 2 back on its parameters after its jaws were set. Returns notes."""
@@ -837,6 +841,9 @@ class _Controller(object):
         self.held = held
         shift = saved_shift(_job(self.design), 'op2')
 
+        from . import defaults as qd
+        from .fusion_register import load_config
+        fusion_stack.show_op(self.design, 'op2', only=qd.show_first_op(load_config()))
         group = fusion_stack._group(self.design, create=False, key='op2')
         jaws = adsk.core.ObjectCollection.create()
         for occ in list(group.component.occurrences):
@@ -898,7 +905,7 @@ class _Controller(object):
         try:
             # A NEW setup, made inside the command like Orient's new setups (which have always
             # worked); generating from the after-close step took Fusion down.
-            notes += ['OP2 Softjaws: ' + n for n in fusion_setup.build_softjaw_setup(self.design, self._zero())]
+            notes += ['OP2 Softjaws: ' + n for n in fusion_setup.build_softjaw_setup(self.design, self._zero(), cut=jaws_cut > 0)]
         except Exception as ex:
             notes.append('OP2 Softjaws setup not made: {}'.format(ex))
         try:
@@ -912,8 +919,10 @@ class _Controller(object):
         try:
             from .fusion_job import _save
             try:
-                from .fusion_job import _hide_rigging
+                from .fusion_job import _center_view, _hide_rigging
                 _hide_rigging(self.design)        # the re-placed OP 2 stack brings its origins back
+                fusion_setup.activate_op('softjaw')
+                _center_view(self.design)
             except Exception:
                 pass
             trail.step('soft jaws: saving')
