@@ -790,7 +790,7 @@
       <div>
         <ul>
           <li><b>On this computer (never the cloud)</b>: tick it and choose a folder. Fixtures are copied into the job, and it's exported there as <code>.f3d</code> after every step. Reopen it with File → Open → Open from my computer. A job made this way is never sent to the cloud, even if the setting is turned off later.</li>
-          <li>Fusion's own <b>Save</b> is stopped on those jobs too: QuickStack exports the job to your folder instead, so use Save as usual after adding toolpaths. When you close the job, choose <i>Don't Save</i>. This only works while QuickStack is running, and it doesn't cover other files made from the job, such as drawings, setup sheets or posted code.</li>
+          <li>Fusion's own <b>Save</b> is stopped on those jobs too: QuickStack exports the job to your folder instead, so use Save as usual after adding toolpaths. When you close the job, choose <i>Don't Save</i>. If QuickStack can't read a design to check it, it stops the save while jobs are set to stay here or its settings can't be read. Otherwise the save goes ahead. It tells you either way. This only works while QuickStack is running, and it doesn't cover other files made from the job, such as drawings, setup sheets or posted code.</li>
           <li><b>Cloud folder</b>: open the folder in the Data Panel, then click <i>Use the folder open in the Data Panel</i>.</li>
           <li><b>Add to job names</b>: goes on the end of a new job's name. With <code>Machining</code>, a job for <i>Bracket</i> is saved as <i>Bracket Machining</i>. Blank adds nothing. A file that's already saved keeps its name.</li>
         </ul>

@@ -13,6 +13,7 @@ from . import config_file, trail
 
 EVENT_ID = 'QuickStack_LocalSave'
 REASON = 'This QuickStack job stays on this computer, so it was not saved to the cloud.'
+REASON_UNREAD = 'QuickStack could not check this design, so it was not saved to the cloud.'
 _handlers = []
 _waiting = []                    # documents whose save was cancelled, still to export
 
@@ -34,6 +35,66 @@ def keep_off_cloud(design):
         return True
 
 
+def _clear():
+    """After a Fusion call fails, the next one raises the same error, even the cancel or a message box."""
+    try:
+        from .fusion_setup import clear_api_error
+        clear_api_error()
+    except Exception:
+        trail.step('Save: could not clear the last error\n' + traceback.format_exc())
+
+
+def _cloud_is_fine():
+    """True when the settings alone say designs may go to the cloud. False with local jobs on, or when the
+    settings can't be read."""
+    try:
+        from .fusion_register import load_config
+        return config_file.where_jobs_go(load_config())[0] == config_file.CLOUD
+    except Exception:
+        trail.step('Save: could not read the settings\n' + traceback.format_exc())
+        return False
+
+
+def _cancel(args, reason):
+    """Stop this save. True when Fusion took it; otherwise the user is told it may be uploading."""
+    _clear()
+    try:
+        # Python lets you set a name that isn't there and read it back, so look for the real one first.
+        if not hasattr(args, 'isOperationCancelled'):
+            raise RuntimeError('this Fusion has no isOperationCancelled')
+        args.isOperationCancelled = True
+        if not args.isOperationCancelled:
+            raise RuntimeError('Fusion did not accept the cancel')
+    except Exception:
+        trail.step('Save: could NOT be stopped\n' + traceback.format_exc())
+        _tell('⚠ QuickStack could not stop this save. It may be a job that has to stay on this computer, '
+              'and Fusion may be uploading it now.')
+        return False
+    try:
+        args.cancelReason = reason
+    except Exception:
+        _clear()
+    return True
+
+
+def _tell(text):
+    _clear()
+    adsk.core.Application.get().userInterface.messageBox(text, 'QuickStack')
+
+
+def _unread(args):
+    """The design couldn't be read, so it isn't known whether it's a job that stays on this computer."""
+    _clear()                                         # or a note about the settings is lost
+    if _cloud_is_fine():
+        _tell('⚠ QuickStack could not check whether this design is a job that stays on this computer, so Fusion '
+              'is saving it as usual.')
+    elif _cancel(args, REASON_UNREAD):
+        trail.step('Save: stopped, the design could not be checked')
+        _tell('⚠ This design was NOT saved. QuickStack could not check whether it has to stay on this computer. '
+              'Jobs are set to stay here, or the settings could not be read, so the save was stopped.\n\n'
+              'Try again. If it keeps happening, export it yourself (File > Export, .f3d).')
+
+
 class _Saving(adsk.core.DocumentEventHandler):
     def notify(self, args):
         app = adsk.core.Application.get()
@@ -44,21 +105,10 @@ class _Saving(adsk.core.DocumentEventHandler):
                 return
         except Exception:
             trail.step('Save: could not check this design\n' + traceback.format_exc())
+            _unread(args)
             return
-        try:
-            args.isOperationCancelled = True
-            if not args.isOperationCancelled:
-                raise RuntimeError('Fusion did not accept the cancel')
-        except Exception:
-            trail.step('Save: could NOT be stopped\n' + traceback.format_exc())
-            app.userInterface.messageBox(
-                '⚠ QuickStack could not stop this save. The job is meant to stay on this computer, but Fusion '
-                'may be uploading it now.', 'QuickStack')
+        if not _cancel(args, REASON):
             return
-        try:
-            args.cancelReason = REASON
-        except Exception:
-            pass
         trail.step('Save: kept off the cloud')
         # Export once Fusion has finished with the cancelled save, not from inside it.
         if not any(d == doc for d in _waiting):

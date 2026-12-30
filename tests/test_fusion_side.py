@@ -204,18 +204,111 @@ class FusionSide(unittest.TestCase):
 
     # Fusion's own Save on a job that stays on this computer (qs.fusion_saveguard)
 
-    def fusion_save(self, d):
+    def fusion_save(self, d, args=None):
         import importlib
         import qs
         sys.modules.pop('qs.fusion_saveguard', None)
         if hasattr(qs, 'fusion_saveguard'):
             delattr(qs, 'fusion_saveguard')
         self.G = G = importlib.import_module('qs.fusion_saveguard')
-        args = types.SimpleNamespace(document=MagicMock(), isOperationCancelled=False, cancelReason='')
-        with mock.patch.object(G, '_design', return_value=d):
+        args = args or types.SimpleNamespace(document=MagicMock(), isOperationCancelled=False, cancelReason='')
+        box = G.adsk.core.Application.get().userInterface.messageBox
+        box.reset_mock()
+        with mock.patch.object(G, '_design', side_effect=lambda doc: self._read(d)):
             G._Saving().notify(args)
+            self.boxes = [c[0][0] for c in box.call_args_list]
             said = G.export_waiting()
-        return args.isOperationCancelled, said
+        return getattr(args, 'isOperationCancelled', None), said
+
+    @staticmethod
+    def _read(d):
+        if isinstance(d, Exception):
+            raise d
+        return d
+
+    def test_fusion_save_of_an_unreadable_design_is_stopped_with_local_jobs_on(self):
+        self.R.save_config({'local_jobs': True, 'local_folder': self.home})
+        self.assertEqual(self.fusion_save(RuntimeError('x')), (True, []))
+        self.assertIn('NOT saved', self.boxes[0])
+        d = self.design()                                          # read, but its marks can't be
+        d.attributes.itemByName.side_effect = RuntimeError('x')
+        self.assertEqual(self.fusion_save(d), (True, []))
+        self.assertIn('NOT saved', self.boxes[0])
+
+    def test_fusion_save_of_an_unreadable_design_is_stopped_when_settings_cannot_be_read(self):
+        self.R.save_config({})
+        self.R._LAST_GOOD.clear()
+        with self.lock():
+            self.assertTrue(self.fusion_save(RuntimeError('x'))[0])
+        self.assertIn('NOT saved', self.boxes[-1])
+        with mock.patch.object(self.R, 'load_config', side_effect=RuntimeError('x')):
+            self.assertTrue(self.fusion_save(RuntimeError('x'))[0])
+        self.assertIn('NOT saved', self.boxes[0])
+
+    def test_fusion_save_of_an_unreadable_design_goes_ahead_with_a_warning(self):
+        self.R.save_config({})
+        self.assertEqual(self.fusion_save(RuntimeError('x')), (False, []))
+        self.assertEqual(len(self.boxes), 1)
+        self.assertIn('could not check', self.boxes[0])
+
+    def test_fusion_save_when_fusion_repeats_the_error(self):
+        """After a Fusion call fails, the next one raises the same error, whatever it is."""
+        pending, shown = [], []
+
+        def call():
+            if pending:
+                raise pending.pop()
+
+        class Args(object):
+            document, stopped = MagicMock(), False
+
+            @property
+            def isOperationCancelled(self):
+                call()
+                return self.stopped
+
+            @isOperationCancelled.setter
+            def isOperationCancelled(self, v):
+                call()
+                self.stopped = v
+
+        class App(object):
+            activeDocument = property(lambda self: call())
+            userInterface = property(lambda self: self)
+
+            def messageBox(self, text, title):
+                call()
+                shown.append(text)
+
+            def fireCustomEvent(self, *a):
+                call()
+
+        def fail(*a):
+            pending.append(RuntimeError('x'))
+            raise RuntimeError('x')
+
+        job, G = self.design({'local_only': '1'}), self.fusion_save(None) and self.G
+        local = {'local_jobs': True, 'local_folder': self.home}
+        cases = ((local, '_design', True, 'NOT saved'), ({}, '_design', False, 'could not check'),
+                 (local, 'where_to_save', True, None), ({}, 'where_to_save', True, None))
+        for cfg, fails, stopped, said in cases:
+            self.R.save_config(cfg)
+            del pending[:], shown[:]
+            args, on = Args(), G if fails == '_design' else self.J
+            with mock.patch.object(G.adsk.core.Application, 'get', return_value=App()), \
+                    mock.patch.object(G, '_design', return_value=job), mock.patch.object(on, fails, side_effect=fail):
+                G._Saving().notify(args)
+            self.assertEqual(args.stopped, stopped, (cfg, fails))
+            self.assertEqual(len(shown), 1 if said else 0, (cfg, fails))
+            self.assertIn(said or '', ''.join(shown))
+
+    def test_fusion_save_says_so_when_fusion_has_no_cancel(self):
+        self.R.save_config({'local_jobs': True, 'local_folder': self.home})
+        for d in (self.design({'local_only': '1'}), RuntimeError('x')):
+            args = types.SimpleNamespace(document=MagicMock())
+            self.assertEqual(self.fusion_save(d, args), (None, []))    # not set, and nothing exported
+            self.assertEqual(len(self.boxes), 1)
+            self.assertIn('could not stop this save', self.boxes[0])
 
     def test_fusion_save_leaves_other_designs_alone(self):
         self.R.save_config({'local_jobs': True, 'local_folder': self.home})
