@@ -101,6 +101,18 @@ class SettingsDialog(FusionStandIn):
         self.assertEqual(self.saved[-1]['job_ending'], 'Machining')
         self.assertEqual(self.refreshes(), [])
 
+    def test_a_synced_local_folder_is_pointed_out(self):
+        cfg = {'local_jobs': True, 'local_folder': 'C:/Users/Pat/OneDrive - Shop/Jobs'}
+        ctl = self.open(cfg)
+        note = ctl.inputs.itemById('local_note')
+        self.assertIn('OneDrive', note.text)
+        ctl.changed(types.SimpleNamespace(id='local_jobs', value=False))
+        self.assertNotIn('OneDrive', note.text)
+        self.assertNotIn('⚠', self.open_note('C:/Jobs'))
+
+    def open_note(self, folder):
+        return self.open({'local_jobs': True, 'local_folder': folder}).inputs.itemById('local_note').text
+
     def test_ticking_a_button_saves_it_and_refreshes_the_toolbar(self):
         ctl = self.open({})
         self.assertTrue(ctl.inputs.itemById('def_mill_QuickStack_NewJob').value)

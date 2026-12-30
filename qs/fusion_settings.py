@@ -67,8 +67,7 @@ class _Controller(object):
                             bool(self.cfg.get('local_jobs')))
         g.addTextBoxCommandInput('local', 'Folder', self.cfg.get('local_folder') or 'No folder chosen', 2, True)
         g.addBoolValueInput('local_browse', 'Choose folder…', False, '', False)
-        g.addTextBoxCommandInput('local_note', '', 'Fixtures are copied into each job and the job is exported '
-                                                   'as .f3d to this folder after every step.', 2, True)
+        g.addTextBoxCommandInput('local_note', '', self._local_text(), 4, True)
         g.addBoolValueInput('work_orders', WORK_ORDERS_LABEL, True, '', bool(self.cfg.get('work_orders'))).tooltip = (
             'You choose the folder above once: the one all your work orders go in. New Job asks for the work order '
             'number, and the first Build makes that work order\'s folder in it, with CAMPLETE, '
@@ -115,6 +114,11 @@ class _Controller(object):
                                                      'after adding or changing a fixture.', 3, True)
         self._shop_locks()
         self.cmd.setDialogInitialSize(460, 640)
+
+    def _local_text(self):
+        warning = config_file.synced_warning(self.cfg.get('local_folder')) if self.cfg.get('local_jobs') else ''
+        return warning or ('Fixtures are copied into each job and the job is exported as .f3d to this folder after '
+                           'every step.')
 
     def _build_defaults(self, i):
         from .fusion_job import SRC_BY_KEY, MODE_DOWN, MODE_UP
@@ -388,6 +392,7 @@ class _Controller(object):
             self.inputs.itemById('hub').text = self.cfg['hub_library_folder_name']
         elif inp.id == 'local_jobs':
             self.cfg['local_jobs'] = inp.value
+            self.inputs.itemById('local_note').text = self._local_text()
         elif inp.id == 'work_orders':
             self.cfg['work_orders'] = inp.value
         elif inp.id == 'local_browse':
@@ -396,6 +401,7 @@ class _Controller(object):
             if dlg.showDialog() == adsk.core.DialogResults.DialogOK:
                 self.cfg['local_folder'] = dlg.folder
                 self.inputs.itemById('local').text = dlg.folder
+                self.inputs.itemById('local_note').text = self._local_text()
         elif inp.id == 'browse':
             dlg = _ui().createFolderDialog()
             dlg.title = 'QuickStack library folder'
@@ -451,6 +457,8 @@ class _Controller(object):
                             'you choose one.')
             else:
                 msgs.append('Jobs: on this computer, exported to ' + self.cfg['local_folder'])
+                if config_file.synced_by(self.cfg['local_folder']):
+                    msgs.append(config_file.synced_warning(self.cfg['local_folder']))
         else:
             msgs.append('Jobs folder: ' + _folder_label(self.cfg))
         if self.cfg.get('work_orders'):
