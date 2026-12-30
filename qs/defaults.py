@@ -7,6 +7,8 @@ whether toolpaths that have never been generated are generated after Build (ever
 'op1_clear_cm': the least room Orient Part wants between the part and the OP 1 jaws before it warns.
 'relief_tool_cm': the Corner relief end mill Soft Jaws starts with, until a job has its own.
 'relief_style': the Relief style it starts with, the same way.
+'slot_cutter_cm', 'plunge_clear_cm', 'line_past_cm': the sketches Prep's toolpaths are picked from on a
+dovetail fixture (dovetail.PREP_SIZES), drawn when the stock is first built.
 'setup_notes': whether Build and Soft Jaws write the workholding in each setup's notes (every job).
 'show_first_op': whether Build shows only the first op's workholding when it adds stacks (every job).
 """
@@ -15,6 +17,7 @@ from .library import (OP1_OFFSET, OP1_WCS_DEFAULT, OP2_WCS_DEFAULT, OP2_OFFSET_D
                       machine_op1_offset, machine_wcs, op1_offset, op2_wcs, op2_offset)
 from . import ops as qo
 from .ops import default_offset
+from . import dovetail as dt
 from .orient import MODE_LABELS, MODE_REL_BOX
 from .softjaw import RELIEF_LABELS, RELIEF_MILL
 
@@ -66,7 +69,8 @@ BUILT_IN = {'part_from': PART_FILE, 'newfrom_part_from': PART_FILE, 'face_is': F
             'show_first_op': GEN_NO,
             'op1_clear_cm': 0.0, 'relief_tool_cm': 0.15875, 'relief_style': RELIEF_MILL,
             'milling_buttons': MILLING_BUILT_IN, 'op1_stack': '', 'op2_stack': '',
-            'prep_from': PREP_FILE, 'op1_template': TPL_LAST, 'op2_template': TPL_LAST, 'softjaw_template': TPL_LAST}
+            'prep_from': PREP_FILE, 'op1_template': TPL_LAST, 'op2_template': TPL_LAST, 'softjaw_template': TPL_LAST,
+            **dt.PREP_SIZES}
 
 
 def _pick(value, allowed, fallback):
@@ -107,7 +111,7 @@ def get(cfg):
         'relief_tool_cm': _length(d.get('relief_tool_cm'), 0.0) or BUILT_IN['relief_tool_cm'],
         'relief_style': _pick(d.get('relief_style'), tuple(k for k, _ in RELIEF_LABELS), BUILT_IN['relief_style']),
         'milling_buttons': _milling(d.get('milling_buttons')),
-    })
+    }, **dt.prep_sizes(d))
 
 
 def generate(cfg):

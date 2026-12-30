@@ -232,6 +232,8 @@ class BlockOnADovetailFixture(unittest.TestCase):
         self.assertAlmostEqual(self.at('line x+', (0.5, 0.2), 0), 5.8)     # still 3 mm past both ends
         self.assertAlmostEqual(self.at('line x-', (0.5, 0.2), 0), 4.8)
         self.assertEqual(moves.block_formula('x+'), 'StockX / 2 + (0 mm)')
+        self.assertEqual(moves.block_formula('line x-', None, 0.635), 'StockX / 2 + 6.35 mm - (0 mm)')
+        self.assertEqual(moves.block_formula('line x+'), 'StockX / 2 + 3 mm + (0 mm)')     # as before
 
     def test_a_turned_fixture_shifts_along_the_machine(self):
         for deg in (90, 180, 270, 30):

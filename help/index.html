@@ -129,7 +129,7 @@
       <li><b>A design in the Data Panel folder (a copy)</b>: the folder open in the Data Panel.</li>
     </ul>
     <p>A copy goes into a new job, so the customer's model is never changed. Then <a href="#orient">Orient Part</a> opens.</p>
-    <p><b>Part name</b>: the job's file name, and part of each <a href="#newjob-programs">program comment</a>. Leave it blank to use the part file's name. The ending from <a href="#settings-jobs">Settings</a>, if there is one, is added to the file name only.</p>
+    <p><b>Part name</b>: the job's file name, and part of each <a href="#newjob-programs">program comment</a>. It starts as the open design's own name, or the Data Panel design's. For a file on your computer it starts blank, and blank uses that file's name. The ending from <a href="#settings-jobs">Settings</a>, if there is one, is added to the file name only.</p>
     <p><b>Work order</b> shows when <a href="#settings-workorders">work order folders</a> are on. Type the number; the first Build in Orient Part makes its folder.</p>
     <details class="sub" id="newjob-programs" data-find="o number program name comment 5551 post">
       <summary>Program numbers and comments</summary>
@@ -302,8 +302,8 @@
         <ul>
           <li>The Stock sizes are the raw block's. <b>Bottom</b> is what's left between the part and the top of the fixture. The dovetail and the facing are added under it, and any rounding goes between the part and the fixture.</li>
           <li>Prep gets the block upside down in the vise, with the facing on top and the dovetail and pin slot drawn on the model. Its toolpaths are yours to add: the Prep template is only for dovetail vise jaws.</li>
-          <li>The <b>Dovetail corner lines</b> sketch (under Stock) has a line along each corner of the dovetail, 3 mm past both ends of the block. Pick those for toolpaths, because the pin slot breaks up the model's own edge.</li>
-          <li>The <b>Pin slot cutter path</b> sketch is for roughing the slot with a 1/8" end mill: its outline for a 2D Slot, or its center line. It starts 1 mm clear of the dovetail, so the end mill plunges outside it.</li>
+          <li>The <b>Dovetail corner lines</b> sketch (under Stock) has a line along each corner of the dovetail, 3 mm past both ends of the block unless you change it in <a href="#settings-defaults">Settings</a>. Pick those for toolpaths, because the pin slot breaks up the model's own edge.</li>
+          <li>The <b>Pin slot cutter path</b> sketch is for roughing the slot with a 1/8" end mill: its outline for a 2D Slot, or its center line. It starts 1 mm clear of the dovetail, so the end mill plunges outside it. Set your own end mill and clearance in <a href="#settings-defaults">Settings</a>.</li>
           <li>The block can be narrower than the top of the fixture, as long as the dovetail fits: Result reminds you to keep tools clear of the fixture. You can also go from a wider block to a narrower one (or back) on a job that has setups.</li>
         </ul>
       </div>
@@ -522,6 +522,7 @@
         <ul>
           <li><b>Up</b>: a face that points up as it sits on the machine. On a plate, vise, jaw or carrier you can leave it empty: it's taken from the top, bottom or "sits on" face.</li>
           <li><b>X along</b>: a straight edge that runs along machine X as it sits on the machine. On a vise that's usually the way the jaws move. If the vise sits turned so the jaws move along machine Y, click an edge across the vise.</li>
+          <li><b>X along the file's own X axis</b>: tick it for a round fixture with no straight edge to click, such as a collet chuck. X then runs along the red X axis of the file.</li>
         </ul>
       </div>
     </details>
@@ -848,6 +849,7 @@
           <li id="settings-notes"><b>Workholding in setup notes</b>: Yes makes Build and <a href="#softjaws">Soft Jaws</a> write each op's stack, plate, vise or chuck and jaws in its setup's notes, with the jaws you picked for that job. A post that prints the setup notes then shows them at the top of the program. Your own notes stay below them. Don't edit QuickStack's lines: the next Build writes them again. No (to start with) takes them out at the next Build.</li>
           <li><b>After Build: Show</b>: <i>Only the first op's stack</i> hides the other ops' workholding when Build adds stacks to a job, so you see Prep's (or OP 1's if there's no Prep). Swap one op's stack in a job you've built, and you see that op's. It also makes that op's setup the active one, so its machine shows too. Turn the others on with the light bulb on <b>Workholding Op2</b> and so on. To see another op, make its setup active as well. <a href="#softjaws">Soft Jaws</a> does the same for OP 2's stack. What you show or hide after that stays that way. <i>Every op's stack</i> (to start with) hides nothing.</li>
           <li><b>Soft jaw relief end mill</b>: the <b>Corner relief end mill</b> <a href="#softjaws-dialog">Soft Jaws</a> starts with on a job whose jaws haven't been cut yet. <b>Soft jaw relief style</b> does the same for its <b>Relief style</b>.</li>
+          <li><b>Dovetail prep</b>: the end mill that roughs the pin slot, how far clear of the dovetail it plunges, and how far the guide lines run past the block, for <a href="#orient">dovetail fixtures</a>. New jobs only: one you already built keeps its own.</li>
           <li><b>Stacks and templates</b>: the stack and template a new job starts with in OP 1 and OP 2, the <b>Jaw cut</b> template for cutting the soft jaws, and the <b>Prep template</b> that cuts the dovetail: one from your template library, or a <code>.f3dhsm-template</code> file (<b>Choose template file…</b>). The OP 1 stack sets the machine too. OP 2's show once you set <b>Setups</b> to 2 or more, also on a job built with OP 1 only. <i>Last one I used</i> is the template from your last Build. Pick <b>(none)</b> to start new jobs without a template. OP 3 and up follow OP 2: the last one used, or none. New From Job uses the parent's stacks and its operations.</li>
           <li><b>Toolpaths: Generate</b>: see <a href="#toolpaths">Toolpaths</a>.</li>
           <li><b>Milling &gt; Setup buttons</b>: tick the QuickStack buttons you want in Manufacture, on the <b>Milling</b> tab, next to New Setup. They change when you click OK. Every button stays on the QUICKSTACK tab, ticked or not. This is for this computer only.</li>

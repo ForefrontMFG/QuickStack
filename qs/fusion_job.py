@@ -109,16 +109,18 @@ class _NewJobCreated(adsk.core.CommandCreatedEventHandler):
                            'itself into the job: use it for a part you modelled and want to program in '
                            'the same file.')
             i.addStringValueInput('part_name', 'Part name', '').tooltip = (
-                'Used for the job\'s file name, and with OP1, OP2 ... as each setup\'s program comment. Leave it blank '
-                'to use the part file\'s name.')
+                'Used for the job\'s file name, and with OP1, OP2 ... as each setup\'s program comment. Starts as the '
+                'design\'s own name. For a file on your computer it starts blank: leave it blank to use that file\'s '
+                'name.')
             wo_on = add_work_order(i)
             pick = i.addDropDownCommandInput('panel_file', 'Design', dd)
             pick.isVisible = start == SRC_PANEL
             i.addTextBoxCommandInput('note', '', NOTE_HERE if start == SRC_HERE else NOTE_COPY,
                                      6 if start == SRC_HERE else 4, True)
             cmd.setDialogInitialSize(350, 330)
-            state = {'files': None}
+            state = {'files': None, 'filled': ''}
             fill_panel_designs(pick, state, start == SRC_PANEL)
+            fill_part_name(i, state)
 
             class Changed(adsk.core.InputChangedEventHandler):
                 def notify(self, a):
@@ -130,6 +132,8 @@ class _NewJobCreated(adsk.core.CommandCreatedEventHandler):
                         note = a.inputs.itemById('note')
                         note.text = NOTE_HERE if mode == SRC_HERE else NOTE_COPY
                         note.numRows = 6 if mode == SRC_HERE else 4
+                    if a.input.id in ('source', 'panel_file'):
+                        fill_part_name(a.inputs, state)
 
             class Execute(adsk.core.CommandEventHandler):
                 def notify(self, a):
@@ -221,6 +225,21 @@ def fill_panel_designs(pick, state, wanted):
         pick.listItems.add(lab, k == 0)
     if not files:
         pick.listItems.add('(no designs in the open Data Panel folder)', True)
+
+
+def fill_part_name(inputs, state):
+    """Put the picked design's name in Part name, unless the user typed something else there."""
+    box, mode = inputs.itemById('part_name'), inputs.itemById('source').selectedItem.name
+    if box.value.strip() != state['filled']:
+        return
+    name = ''
+    if mode in (SRC_OPEN, SRC_HERE):
+        doc = _app().activeDocument
+        name = nm.part_name(doc.name) if doc else ''
+    elif mode == SRC_PANEL:
+        sel = inputs.itemById('panel_file').selectedItem
+        name = nm.part_name(sel.name) if sel and sel.name in (state['files'] or {}) else ''
+    box.value = state['filled'] = name
 
 
 def _source_bodies(design):
@@ -3567,7 +3586,7 @@ def _resize_stock(design, plan, dv):
         _set_param(design, 'StockZ', sz, 'QuickStack stock height')
         if fixture and BLOCK_SKETCH in sketches:
             for tag, dim in block_dims(comp):                   # back to the middle; place_block moves it
-                dim.expression = moves.block_formula(tag)
+                dim.expression = moves.block_formula(tag, None, saved_prep_sizes(comp)['line_past_cm'])
         elif fixture:
             if bool(_saved_signature(comp)[-1]) != dv.stepped:
                 trail.step('stock: {} the step beside the fixture'.format('adding' if dv.stepped else 'removing'))
@@ -3759,6 +3778,16 @@ BLOCK_DIM = 'QuickStack: '                              # comment of the dimensi
 CORNER_SKETCH = 'Dovetail corner lines'
 SLOT_PATH_SKETCH = 'Pin slot cutter path'
 SIGNATURE = 'fixture_dovetail'
+PREP_SIZES = 'prep_sizes'
+
+
+def saved_prep_sizes(comp):
+    """The guide line and pin slot sizes this stock was drawn with (dovetail.PREP_SIZES), so a later change in
+    Settings leaves a job that's already built alone. A stock from before they were saved has the built-in ones."""
+    try:
+        return dt.prep_sizes(json.loads(comp.attributes.itemByName(ATTR, PREP_SIZES).value))
+    except Exception:
+        return dt.prep_sizes(None)
 
 
 def _saved_signature(comp):
@@ -3787,7 +3816,7 @@ def block_dims(comp):
     return out
 
 
-def _place_dim(sk, sp, tag, upright=False):
+def _place_dim(sk, sp, tag, upright=False, past=dt.LINE_PAST):
     """Hold a sketch point at its distance from the middle of the fixture, along X (or Y: upright)."""
     way = adsk.fusion.DimensionOrientations
     g = sp.geometry
@@ -3795,7 +3824,7 @@ def _place_dim(sk, sp, tag, upright=False):
         sk.originPoint, sp, way.VerticalDimensionOrientation if upright else way.HorizontalDimensionOrientation,
         adsk.core.Point3D.create(g.x / 2.0 + (1.0 if upright else 0.0), g.y / 2.0 + (0.0 if upright else 1.0), 0))
     if tag:
-        d.parameter.expression = moves.block_formula(tag)
+        d.parameter.expression = moves.block_formula(tag, None, past)
         d.parameter.comment = BLOCK_DIM + tag
     return d
 
@@ -3830,7 +3859,8 @@ def _block_outline(comp, dv, stock_x):
 
 def _draw_block_lines(comp, dv, stock_x):
     """The same lines as _draw_corner_lines, on dimensions, so they always run past both ends of the block."""
-    ends = dv.corner_lines(stock_x)
+    past = saved_prep_sizes(comp)['line_past_cm']
+    ends = dv.corner_lines(stock_x, past)
     inp = comp.constructionPlanes.createInput()
     inp.setByOffset(comp.xYConstructionPlane, adsk.core.ValueInput.createByReal(dv.depth))
     plane = comp.constructionPlanes.add(inp)
@@ -3849,7 +3879,7 @@ def _draw_block_lines(comp, dv, stock_x):
                 sk.geometricConstraints.addVerticalPoints(held[side], sp)
             else:
                 held[side] = sp
-                _place_dim(sk, sp, side)
+                _place_dim(sk, sp, side, past=past)
     sk.areDimensionsShown = False
     sk.isVisible = True
 
@@ -3877,6 +3907,8 @@ def _draw(sk, segments, to3d):
 def _build_fixture_stock(comp, dv, height, stock_x):
     """The stock as Prep leaves it for a dovetail fixture: the block, then the cuts beside the dovetail and
     the pin slot. The cuts stay in the middle of the fixture; the block can move (fusion_move.place_block)."""
+    from .fusion_register import load_config
+    comp.attributes.add(ATTR, PREP_SIZES, json.dumps(dt.prep_sizes(qd.get(load_config()))))
     ops = adsk.fusion.FeatureOperations
     extrudes = comp.features.extrudeFeatures
     outline = _block_outline(comp, dv, stock_x)
@@ -3944,7 +3976,8 @@ def _pick_lines(comp, dv, stock_x, corner=None):
 def _draw_slot_path(comp, dv, stock_x):
     """The end mill's path through the pin slot: outline and centre line, at the slot's floor. It doesn't
     depend on the stock's size, so a resize leaves it alone."""
-    path = dv.slot_path()
+    sizes = saved_prep_sizes(comp)
+    path = dv.slot_path(sizes['slot_cutter_cm'], sizes['plunge_clear_cm'])
     if path is None or any(s.name == SLOT_PATH_SKETCH for s in comp.sketches):
         return
     outline, centre = path
@@ -3960,7 +3993,7 @@ def _draw_slot_path(comp, dv, stock_x):
 def _draw_corner_lines(comp, dv, stock_x):
     """A visible line along each corner of the dovetail, a little longer than the stock, to pick for
     toolpaths. On a resize the same lines are stretched, so picks on them survive."""
-    ends = dv.corner_lines(stock_x)
+    ends = dv.corner_lines(stock_x, saved_prep_sizes(comp)['line_past_cm'])
     sk = next((s for s in comp.sketches if s.name == CORNER_SKETCH), None)
     if sk is not None:
         reach = abs(ends[0][0][0])
