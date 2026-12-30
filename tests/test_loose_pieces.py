@@ -17,7 +17,21 @@ def occ(name, component=None, pinned=False):
     return NS(name=name, component=component or comp(name), isGrounded=False, isGroundToParent=pinned)
 
 
+class Inside(object):
+    """A component inside another one, where Fusion refuses to answer isGrounded."""
+    def __init__(self, name, pinned):
+        self.name, self.component, self.isGroundToParent = name, comp(name), pinned
+
+    @property
+    def isGrounded(self):
+        raise RuntimeError('3 : isGrounded property is not available for the occurence of a sub component.')
+
+
 class Loose(FusionStandIn):
+    def test_fusion_refuses_isGrounded_inside_a_component(self):
+        inner = comp('fixture', Inside('Base:1', True), Inside('Pin:1', False))
+        self.assertEqual(self.loose(comp('root', occ('fixture:1', inner, pinned=True))), ['Pin:1'])
+
     def loose(self, root):
         return self.load('fusion_register').loose_occurrences(NS(rootComponent=root))
 
