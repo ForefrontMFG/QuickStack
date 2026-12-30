@@ -93,6 +93,7 @@ class _Controller(object):
         grp = i.addGroupCommandInput('g_libwhere', 'Where the library is kept')
         grp.isExpanded = False
         g = grp.children
+        self.hub_was = (bool(self.cfg.get('hub_library')), self.cfg.get('hub_library_folder_id'))
         g.addBoolValueInput('hub_library', 'In Fusion (a hub folder every computer can reach)', True, '',
                             bool(self.cfg.get('hub_library')))
         g.addTextBoxCommandInput('hub', 'Hub folder', self.cfg.get('hub_library_folder_name') or 'No folder chosen',
@@ -471,6 +472,8 @@ class _Controller(object):
                 # this dialog closes, and then reports what it found.
                 save_config(self.cfg)
                 from . import fusion_hublib
+                if self.hub_was != (True, self.cfg['hub_library_folder_id']):
+                    fusion_hublib.start_again(self.cfg, not self.hub_was[0])
                 fusion_hublib.queue_refresh(report=True)
                 msgs.append('Library: in Fusion, {} (syncing after this closes …)'.format(
                     self.cfg['hub_library_folder_name']))
