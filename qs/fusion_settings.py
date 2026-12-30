@@ -147,7 +147,7 @@ class _Controller(object):
             inp.tooltip = tip
             self.def_items[key] = dict((text, k) for k, text in items)
 
-        i.addTextBoxCommandInput('def_note', '', 'What New Job, New From Job and Orient Part start '
+        i.addTextBoxCommandInput('def_note', '', 'What New Job, New From Job and Build Job start '
                                                  'with. A job you already built keeps its own choices.', 2, True)
         g = section('newjob', 'New Job')
         drop(g, 'part_from', 'Part from', [(k, SRC_BY_KEY[k]) for k in qd.PART_FROM], d['part_from'],
@@ -155,24 +155,24 @@ class _Controller(object):
         g = section('newfrom', 'New From Job')
         drop(g, 'newfrom_part_from', 'Part from', [(k, SRC_BY_KEY[k]) for k in qd.NEWFROM_PART_FROM],
              d['newfrom_part_from'], 'New From Job: where the new part comes from.')
-        g = section('orient', 'Orient Part')
+        g = section('orient', 'Build Job')
         drop(g, 'face_is', 'Face is', [(qd.FACE_DOWN, MODE_DOWN), (qd.FACE_UP, MODE_UP)], d['face_is'],
-             'Orient Part: whether the face you pick sits down on the jaws or faces up to the spindle.')
+             'Build Job: whether the face you pick sits down on the jaws or faces up to the spindle.')
         drop(g, 'setups', 'Setups', [(n, str(n)) for n in qd.SETUPS], d['setups'],
-             'Orient Part: how many setups a new job starts with. 1 is OP 1 only, 2 adds OP 2, and so on.')
+             'Build Job: how many setups a new job starts with. 1 is OP 1 only, 2 adds OP 2, and so on.')
         drop(g, 'op2_offset', 'OP 2 offset', list(OP2_OFFSETS), d['op2_offset'],
-             'Orient Part: work offset for OP 2. It starts higher when OP 1 (set in Machine) is on this one or above.')
+             'Build Job: work offset for OP 2. It starts higher when OP 1 (set in Machine) is on this one or above.')
         g.addTextBoxCommandInput('def_wcs_note', '', 'WCS and the OP 1 offset are set on each machine: '
                                                      'click Machine.', 2, True)
         drop(g, 'stock_mode', 'Stock mode', list(MODE_LABELS), d['stock_mode'],
-             'Orient Part: how the stock is sized.')
+             'Build Job: how the stock is sized.')
         from .fusion_machines import _length_units
         clear = g.addValueInput('def_op1_clear_cm', 'OP 1 jaw clearance', _length_units(),
                                 adsk.core.ValueInput.createByReal(d['op1_clear_cm']))
         clear.minimumValue = 0.0
         clear.isMinimumInclusive = True
         clear.tooltip = ('The least room you want between the bottom of the part and the top of the flat OP 1 jaws. '
-                         'Orient Part warns when there is less, on every job.\n'
+                         'Build Job warns when there is less, on every job.\n'
                          'It\'s added to what the jaws grip, and doesn\'t change the stock size. '
                          '0 = warn only when the part sits down between the jaws.')
         relief = g.addValueInput('def_relief_tool_cm', 'Soft jaw relief end mill', _length_units(),
@@ -202,7 +202,7 @@ class _Controller(object):
         self._build_stack_defaults(section('stacks', 'Stacks and templates'), drop, d)
         g = section('toolpaths', 'Toolpaths')
         drop(g, 'generate', 'Generate', list(qd.GENERATE_LABELS), d['generate'],
-             'After Orient Part or Soft Jaws: generate the toolpaths that have never been generated, '
+             'After Build Job or Soft Jaws: generate the toolpaths that have never been generated, '
              'right after you close the result message, or leave them for you to right-click > Generate. '
              'Operations copied by New From Job are never generated: they need re-picking first.')
         g.addTextBoxCommandInput('def_gen_note', '', 'Every Build: only toolpaths that have never been '
@@ -213,7 +213,7 @@ class _Controller(object):
              'else OP 1). Turn the others on with their light bulbs. What you show or hide later stays that way.')
         g = section('notes', 'Setup notes')
         drop(g, 'setup_notes', 'Workholding in setup notes', list(qd.NOTES_LABELS), d['setup_notes'],
-             'Orient Part and Soft Jaws write the stack, plate, vise or chuck and jaws in each setup\'s notes, so '
+             'Build Job and Soft Jaws write the stack, plate, vise or chuck and jaws in each setup\'s notes, so '
              'a post that prints the notes puts them at the top of the program. Your own notes are kept.')
         g = section('milling', 'Milling > Setup buttons')
         g.addTextBoxCommandInput('def_mill_note', '', 'QuickStack buttons to show in Manufacture, on the Milling '
@@ -253,18 +253,18 @@ class _Controller(object):
 
         pick('prep_from', 'Prep template', [(qd.PREP_NONE, ft.NONE), (qd.PREP_FILE, PREP_FILE_LABEL)], templates,
              'Keep the saved template (not found on this computer)',
-             'Orient Part: the toolpath template for a new Prep setup (cuts the dovetail). Pick one from your '
+             'Build Job: the toolpath template for a new Prep setup (cuts the dovetail). Pick one from your '
              'template library, or use a template file.')
         g.addTextBoxCommandInput('prep', 'Template file', self.cfg.get('prep_template') or 'Not set', 2, True)
         g.addBoolValueInput('prep_browse', 'Choose template file…', False, '', False)
         stack('op1_stack', 'OP 1 stack', 'First in the list',
-              'Orient Part: the OP 1 stack a new job starts with, on its machine.')
-        template('op1_template', 'OP 1 template', 'Orient Part: the toolpath template for a new OP 1 setup.')
+              'Build Job: the OP 1 stack a new job starts with, on its machine.')
+        template('op1_template', 'OP 1 template', 'Build Job: the toolpath template for a new OP 1 setup.')
         stack('op2_stack', 'OP 2 stack', '(none)',
-              'Orient Part: the OP 2 stack a job starts with when you set Setups to 2 or more.')
-        template('op2_template', 'OP 2 template', 'Orient Part: the toolpath template for machining the part in '
+              'Build Job: the OP 2 stack a job starts with when you set Setups to 2 or more.')
+        template('op2_template', 'OP 2 template', 'Build Job: the toolpath template for machining the part in '
                                                   'a new OP 2 setup.')
-        template('softjaw_template', 'Jaw cut', 'Orient Part: the toolpath template for cutting the soft jaws, used '
+        template('softjaw_template', 'Jaw cut', 'Build Job: the toolpath template for cutting the soft jaws, used '
                                                 'in the OP2 Softjaws setup.')
 
     # -------------------------------------------------------- shop settings
@@ -538,7 +538,7 @@ def start(panel, resources):
     clear_command(ui, CMD_ID)
     cd = ui.commandDefinitions.itemById(CMD_ID) or ui.commandDefinitions.addButtonDefinition(
         CMD_ID, 'Settings', 'Where jobs and the library are saved, what New Job, New From Job and '
-                            'Orient Part start with, whether new toolpaths are generated, and '
+                            'Build Job start with, whether new toolpaths are generated, and '
                             'which buttons show in Milling > Setup.',
         os.path.join(resources, 'settings'))
     h = _Created()
