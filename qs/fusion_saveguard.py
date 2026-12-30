@@ -104,11 +104,10 @@ class _Saving(adsk.core.DocumentEventHandler):
         if not any(d == doc for d in _waiting):
             _waiting.append(doc)
         try:
-            asked = app.fireCustomEvent(EVENT_ID, '')      # False: it won't call _Export
+            # Its answer means nothing: Fusion 2707 says False and still calls _Export.
+            app.fireCustomEvent(EVENT_ID, '')
         except Exception:
             trail.step('Save: export could not be started\n' + traceback.format_exc())
-            asked = False
-        if not asked:
             _waiting[:] = [d for d in _waiting if d != doc]
             _tell('⚠ The job was kept off the cloud, but it was NOT exported either. Before you close it, export it '
                   'yourself (File > Export, .f3d) or save again.')

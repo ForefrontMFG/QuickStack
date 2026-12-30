@@ -256,10 +256,24 @@ class FusionSide(unittest.TestCase):
         self.fusion_save(None)
         event = self.G.adsk.core.Application.get().fireCustomEvent
         self.addCleanup(event.configure_mock, side_effect=None, return_value=True)
-        for how in ({'return_value': False}, {'side_effect': RuntimeError('x')}):
-            event.configure_mock(**how)
-            self.assertEqual(self.fusion_save(self.design({'local_only': '1'})), (True, []))
-            self.assertIn('NOT exported', self.boxes[0])
+        event.configure_mock(side_effect=RuntimeError('x'))
+        self.assertEqual(self.fusion_save(self.design({'local_only': '1'})), (True, []))
+        self.assertIn('NOT exported', self.boxes[0])
+
+    def test_fusion_save_exports_when_fusion_answers_false(self):
+        """Fusion 2707's fireCustomEvent answers False and still calls the handler (checked in Fusion)."""
+        self.R.save_config({'local_jobs': True, 'local_folder': self.home})
+        self.fusion_save(None)
+        event = self.G.adsk.core.Application.get().fireCustomEvent
+        self.addCleanup(event.configure_mock, return_value=True)
+        event.configure_mock(return_value=False)
+        d = self.design({'local_only': '1', 'source_name': 'Bracket'})
+        d.exportManager.createFusionArchiveExportOptions.side_effect = lambda p: p
+        d.exportManager.execute.side_effect = lambda p: bool(open(p, 'w').close() or True)
+        stopped, said = self.fusion_save(d)
+        self.assertTrue(stopped)
+        self.assertEqual(self.boxes, [])
+        self.assertIn('Exported to', said[0])
 
     def new_job(self, cfg=None):
         """The marks a new job gets."""
