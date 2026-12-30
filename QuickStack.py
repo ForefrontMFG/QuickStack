@@ -132,12 +132,16 @@ def _safe_build(where):
 
 
 def _say_reloaded():
-    """After the Reload button: which version is running now."""
+    """After the Reload button: back to the QuickStack tab, and which version is running now."""
     try:
         import quickstack_reload
         if quickstack_reload.just_reloaded():
             from qs import __version__
-            adsk.core.Application.get().userInterface.messageBox(
+            ui = adsk.core.Application.get().userInterface
+            tab, _ = _panel(False, ui.activeWorkspace.id)       # Fusion went to another tab when this one was taken down
+            if tab:
+                tab.activate()
+            ui.messageBox(
                 'QuickStack {} is running.'.format(__version__), 'QuickStack')
     except Exception:
         _log('reload message failed:\n' + traceback.format_exc())

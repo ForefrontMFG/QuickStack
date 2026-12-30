@@ -11,7 +11,8 @@ import adsk.core
 EVENT_ID = 'QuickStack_ReloadEvent'
 HERE = os.path.dirname(os.path.abspath(__file__))
 BY_HAND = 'Use Utilities > Add-Ins > Scripts and Add-Ins to run QuickStack.'
-_kept = []            # the event and its handler. Never let go: they're in use while QuickStack is stopped
+# The events and their handlers. Never let go: they're in use while QuickStack is stopped.
+_kept = globals().get('_kept', [])
 _asked = [False]      # QuickStack is being started by the button (see just_reloaded)
 
 
@@ -61,14 +62,14 @@ class _Reload(adsk.core.CustomEventHandler):
 
 
 def ask():
-    """Reload as soon as Fusion is idle: the button's own command has to be over first."""
+    """Reload as soon as Fusion is idle: the button's own command has to be over first. The event is
+    registered on every click, because Fusion drops it when QuickStack stops."""
     app = adsk.core.Application.get()
-    if not _kept:
-        try:
-            app.unregisterCustomEvent(EVENT_ID)
-        except Exception:
-            pass
-        event, handler = app.registerCustomEvent(EVENT_ID), _Reload()
-        event.add(handler)
-        _kept.extend((event, handler))
-    app.fireCustomEvent(EVENT_ID, '')
+    try:
+        app.unregisterCustomEvent(EVENT_ID)
+    except Exception:
+        pass
+    event, handler = app.registerCustomEvent(EVENT_ID), _Reload()
+    event.add(handler)
+    _kept.append((event, handler))
+    app.fireCustomEvent(EVENT_ID, '')          # its answer means nothing: Fusion says False and still calls it

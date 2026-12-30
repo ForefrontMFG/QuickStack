@@ -1,5 +1,6 @@
 """Reload: turns QuickStack off and on again, to load an update. The work is in quickstack_reload.py."""
 
+import importlib
 import os
 import traceback
 
@@ -19,7 +20,7 @@ class _Created(adsk.core.CommandCreatedEventHandler):
             def notify(self, a):
                 try:
                     import quickstack_reload
-                    quickstack_reload.ask()
+                    importlib.reload(quickstack_reload).ask()      # it stays loaded, so read an updated one
                 except Exception:
                     _ui().messageBox(traceback.format_exc(), 'QuickStack')
         h = Execute()

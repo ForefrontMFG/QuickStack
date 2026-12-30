@@ -56,14 +56,51 @@ class Reload(FusionStandIn):
 
     def test_the_button_waits_for_its_own_command(self):
         self.mod.ask()
-        self.mod.ask()
         self.assertEqual(self.did, [])                              # Fusion calls the event when it's idle
-        self.app.registerCustomEvent.assert_called_once()           # one handler, also after a reload
-        self.mod._kept[1].notify(None)
+        self.mod._kept[-1][1].notify(None)
         self.assertEqual((self.did, self.boxes), (['stop', 'run'], []))
         self.app.scripts.itemByPath.side_effect = RuntimeError('no')
-        self.mod._kept[1].notify(None)
+        self.mod._kept[-1][1].notify(None)
         self.assertIn('Scripts and Add-Ins', self.boxes[-1])
+
+    def test_works_again_after_a_reload(self):
+        """Fusion drops the event when QuickStack stops, and then firing it does nothing."""
+        events = {}
+        self.app.registerCustomEvent.side_effect = lambda k: events.setdefault(k, mock.MagicMock())
+        self.app.unregisterCustomEvent.side_effect = lambda k: bool(events.pop(k, None))
+        self.app.fireCustomEvent.side_effect = lambda k, info='': k in events
+        for click in (1, 2, 3):
+            mod = importlib.reload(self.mod)                        # what the button does
+            mod.ask()
+            self.assertEqual(self.boxes, [])
+            self.assertEqual(len(mod._kept), click)                 # earlier ones are kept too
+            events[mod.EVENT_ID].add.call_args[0][0].notify(None)
+            events.clear()
+            self.assertEqual(self.did, ['stop', 'run'] * click)
+            self.assertTrue(mod.just_reloaded())
+
+    def test_no_warning_when_fusion_says_false(self):
+        """Fusion's fireCustomEvent answers False even when the reload then runs."""
+        self.app.fireCustomEvent.side_effect = lambda *a: False
+        self.mod.ask()
+        self.assertEqual(self.boxes, [])
+
+    def test_goes_back_to_the_quickstack_tab(self):
+        """In the workspace you're in, and only after the button: not each time Fusion starts."""
+        sys.modules.pop('QuickStack', None)
+        self.addCleanup(sys.modules.pop, 'QuickStack', None)
+        qs = importlib.import_module('QuickStack')
+        ui = self.app.userInterface
+        for ws_id, tab_id in ((qs.WORKSPACE, qs.TAB_ID), ('CAMEnvironment', qs.TAB_ID + '_CAMEnvironment')):
+            tabs = {tab_id: mock.MagicMock()}
+            ui.activeWorkspace.id = ws_id
+            ui.workspaces.itemById.return_value.toolbarTabs.itemById.side_effect = tabs.get
+            qs._say_reloaded()
+            tabs[tab_id].activate.assert_not_called()
+            self.mod._asked[0] = True
+            qs._say_reloaded()
+            tabs[tab_id].activate.assert_called_once()
+            self.assertIn('is running', self.boxes[-1])
 
 
 if __name__ == '__main__':
