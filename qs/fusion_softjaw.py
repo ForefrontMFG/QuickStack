@@ -708,7 +708,7 @@ class _Controller(object):
         self.lib = open_library()
         from . import fusion_move
         job, frames, _ = fusion_move.records(self.design) if self.design else ({}, {}, {})   # with the parameters as they are now
-        base = self.lib.stacks.get(job.get('stack_op2'))
+        base = self.lib.stack(job.get('stack_op2'))
         # With the jaws picked for this job in Orient Part, not just the stack's own.
         self.stack = with_shift(jc.with_jaws(base, jc.saved(job, 'op2', base)), saved_shift(job, 'op2'))
         self.jaw = self.lib.item(self.stack['jaws']['urn']) if self.stack and self.stack.get('jaws') else None
@@ -899,9 +899,7 @@ class _Controller(object):
             # New stack (the old one is hidden): OP 2 gets it as its fixtures after this closes.
             fusion_setup.queue_fixtures(fusion_setup.OP2_NAME, 'op2')
             if self.retired_old:
-                notes.append('The OP 2 stack had to be rebuilt; the old one is hidden as "Workholding Op2 '
-                             '(old N)". If OP2 Softjaws already existed, re-pick its model (the new jaws) and check its WCS. Only '
-                             'delete the old group once no setup lists its pieces as fixtures.')
+                notes.append('The OP 2 stack had to be rebuilt. The old one is deleted after you close this message.')
         try:
             # A NEW setup, made inside the command like Orient's new setups (which have always
             # worked); generating from the after-close step took Fusion down.
