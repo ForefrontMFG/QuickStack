@@ -1663,7 +1663,9 @@ class OrientController(object):
         try:
             holder = self.lib.item(st['fixture']) if st else None
             if holder is not None and holder['kind'] == nm.CHUCK:
-                raise ValueError('Chuck stacks can\'t be built yet (chuck support isn\'t finished).')
+                problem = om.chuck_problem(plan)
+                if problem:
+                    raise ValueError(problem)
             if grip['type'] == nm.GRIP_FIXTURE and getattr(plan, 'shape', 'box') != 'box':
                 raise ValueError('A dovetail fixture needs box stock (Relative or Fixed size box).')
             if (grip['type'] == nm.GRIP_DOVETAIL or grip.get('edge_of')) and getattr(plan, 'shape', 'box') != 'box':
@@ -1677,7 +1679,7 @@ class OrientController(object):
         except ValueError as ex:
             sj = (st.get('jaws') or {}) if st else {}
             where = ' (jaws reversed)' if sj.get('reversed') or sj.get('position') == 'R' else ''
-            hint = '' if grip['type'] == nm.GRIP_FIXTURE else self._fits_hint(plan.size[1], ratio)
+            hint = '' if grip['type'] == nm.GRIP_FIXTURE else self._fits_hint(plan.size[1], ratio, om.chuck_problem(plan) is None)
             self.fit_error = '{}{} {}'.format(ex, where, hint).strip()
             if strict:
                 raise ValueError(self.fit_error)
@@ -1776,8 +1778,8 @@ class OrientController(object):
 
         def problem_with(st, jaw, width):
             """Why this stack can't hold this width, or None."""
-            if (self.lib.item(st.get('fixture')) or {}).get('kind') == nm.CHUCK:
-                return 'is a chuck stack; chuck support isn\'t finished yet.'
+            if key == 'prep' and (self.lib.item(st.get('fixture')) or {}).get('kind') == nm.CHUCK:
+                return 'is a chuck: it can\'t hold the square block for Prep. Pick a vise stack.'
             if nm.fixture_grip(self.lib.item(st.get('fixture'))):
                 return 'is a dovetail fixture: it can only hold OP 1, where Prep cuts the dovetail for it.'
             if nm.grip_of(jaw)['type'] == nm.GRIP_DOVETAIL:
@@ -1809,6 +1811,10 @@ class OrientController(object):
                     take_out(key)                      # no longer wanted
                 continue
             st, width, held = wanted[key]
+            if key != 'prep' and (self.lib.item(st.get('fixture')) or {}).get('kind') == nm.CHUCK \
+                    and not self._op_value(key, '_grip'):
+                notes.append('{}: the chuck closes on {}, the part\'s full width. If it grips a smaller diameter, '
+                             'type that in Jaws close on.'.format(label, self._fmt(width)))
             jaw = self.lib.item(st['jaws']['urn']) if st.get('jaws') else None
             if jaw is not None and jaw['kind'] == nm.SOFT_JAW:
                 # Soft jaws sit at the job's Jaw gap; the pocket (Soft Jaws button) holds the part.
@@ -1942,12 +1948,14 @@ class OrientController(object):
         _save(design, 'QuickStack: Prep / OP 2+ stacks')
         return ('\n' + '\n'.join(notes)) if notes else ''
 
-    def _fits_hint(self, stock_w, ratio):
+    def _fits_hint(self, stock_w, ratio, round_=False):
         """Which stacks on this machine could hold a stock this wide."""
         fits = []
         for st in self.lib.stacks_for(self._machine()['id']):
             if not st.get('jaws'):
                 fits.append(st['name'])
+                continue
+            if not round_ and (self.lib.item(st['fixture']) or {}).get('kind') == nm.CHUCK:
                 continue
             g = nm.grip_of(self.lib.item(st['jaws']['urn']))
             if g['type'] == nm.GRIP_DOVETAIL and self._edge_grip():

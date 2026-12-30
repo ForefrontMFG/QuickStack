@@ -394,7 +394,7 @@ def place_stack(design, lib, stack, stock_w, drop=0.0, key='op1', held=None, pre
         raise RuntimeError('The stack\'s vise/fixture is no longer in the library.')
     plate = lib.item(stack['plate']['urn']) if stack.get('plate') else None
     jaw = lib.item(stack['jaws']['urn']) if stack.get('jaws') else None
-    if holder['kind'] == nm.VISE and jaw is None:
+    if holder['kind'] in nm.JAWED and jaw is None:
         raise RuntimeError('The stack\'s jaws are no longer in the library.')
 
     riser = lib.item(stack['riser']['urn']) if stack.get('riser') else None
@@ -422,16 +422,15 @@ def place_stack(design, lib, stack, stock_w, drop=0.0, key='op1', held=None, pre
         if stack.get('plate2'):
             occs['riser_b'] = ins(riser['urn'], 'riser_b', riser['name'])
     occs['holder'] = ins(holder['urn'], 'holder', holder['name'])
-    if holder['kind'] == nm.VISE:
-        occs['jaw1'] = ins(jaw['urn'], 'jaw1', jaw['name'])
-        occs['jaw2'] = ins(jaw['urn'], 'jaw2', jaw['name'])
+    jaw_roles = nm.jaw_roles(holder, stack)
+    for role in jaw_roles:
+        occs[role] = ins(jaw['urn'], role, jaw['name'])
     carriage = lib.item(holder.get('carriage')) if holder.get('carriage') else None
-    if carriage is not None and holder['kind'] == nm.VISE:
-        movers = ('1', '2') if holder.get('centering', True) else ('2',)
-        for n in movers:
-            occs['carriage' + n] = ins(carriage['urn'], 'carriage' + n, carriage['name'])
-            if stack.get('plate2'):
-                occs['carriage' + n + '_b'] = ins(carriage['urn'], 'carriage' + n + '_b', carriage['name'])
+    car_roles = nm.carriage_roles(holder, stack) if carriage is not None else []
+    for role in car_roles:
+        occs[role] = ins(carriage['urn'], role, carriage['name'])
+        if stack.get('plate2'):
+            occs[role + '_b'] = ins(carriage['urn'], role + '_b', carriage['name'])
     if stack.get('plate2'):
         occs['holder_b'] = ins(holder['urn'], 'holder_b', holder['name'])
         occs['jaw1_b'] = ins(jaw['urn'], 'jaw1_b', jaw['name'])
@@ -445,8 +444,8 @@ def place_stack(design, lib, stack, stock_w, drop=0.0, key='op1', held=None, pre
     if held is not None:
         res = X.place_held(res, held)     # Prep / OP 2: around the block or part where it already is
 
-    for role in ('adapter', 'plate', 'riser', 'holder', 'jaw1', 'jaw2', 'carriage1', 'carriage2',
-                 'riser_b', 'holder_b', 'jaw1_b', 'jaw2_b', 'carriage1_b', 'carriage2_b'):
+    for role in ['adapter', 'plate', 'riser', 'holder'] + jaw_roles + car_roles + [
+            'riser_b', 'holder_b', 'jaw1_b', 'jaw2_b', 'carriage1_b', 'carriage2_b']:
         if role not in occs:
             continue
         fm_name, world = res['targets'][role]
@@ -549,8 +548,9 @@ def pieces_match(design, lib, stack, key):
     holder = lib.item(stack.get('fixture')) or {}
     one = lambda part: (stack.get(part) or {}).get('urn')
     want = {'holder': stack.get('fixture'), 'adapter': one('adapter'), 'plate': one('plate'), 'riser': one('riser'),
-            'riser_b': one('riser'), 'jaw1': one('jaws'), 'jaw2': one('jaws'),
-            'carriage1': holder.get('carriage'), 'carriage2': holder.get('carriage')}
+            'riser_b': one('riser')}
+    want.update({role: holder.get('carriage') for role in nm.carriage_roles(holder, stack)})
+    want.update({role: one('jaws') for role in nm.jaw_roles(holder, stack)})
     for native in group.component.occurrences:
         a = native.attributes.itemByName(ATTR, ROLE_ATTR)
         have = _placed_urn(native)
@@ -579,11 +579,9 @@ def placed_pieces(design, lib, stack, key='op1'):
             occs[a.value] = native
     want_roles = {'holder'} | ({'plate'} if plate else set()) | ({'riser'} if riser else set()) \
         | ({'adapter'} if adapter else set())
-    if holder['kind'] == nm.VISE:
-        want_roles |= {'jaw1', 'jaw2'}
-        carriage = lib.item(holder.get('carriage')) if holder.get('carriage') else None
-        if carriage is not None:
-            want_roles |= {'carriage' + n for n in (('1', '2') if holder.get('centering', True) else ('2',))}
+    want_roles |= set(nm.jaw_roles(holder, stack))
+    if lib.item(holder.get('carriage')) is not None:
+        want_roles |= set(nm.carriage_roles(holder, stack))
     if set(occs) != want_roles:
         trail.step('stack {}: pieces differ ({} vs {}), rebuilding'.format(key, sorted(occs), sorted(want_roles)))
         return None

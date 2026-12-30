@@ -183,8 +183,12 @@ def loose_occurrences(design):
                     occ = getattr(j, side)   # raises when that side is the component itself
                 except Exception:
                     occ = None
-                if occ:
+                while occ:
                     held.add(occ.name)
+                    # A joint can hold a part inside a component. It holds that component too, as long
+                    # as the part is grounded in it.
+                    pinned = occ.isGrounded or occ.isGroundToParent
+                    occ = getattr(occ, 'assemblyContext', None) if pinned else None
         held.update(o.name for o in comp.occurrences if o.isGrounded or o.isGroundToParent)
     for comp in comps:
         for g in comp.rigidGroups:
@@ -475,11 +479,13 @@ def _problems(inputs, state):
     warns = []
     child = nm.child_only(state['fm_keys'])
     if child and not errs:
-        top_errs = nm.validate(kind, [k for k in state['fm_keys'] if ':' not in k])
+        top = [k for k in state['fm_keys'] if ':' not in k]
+        top_errs = nm.validate(kind, top) or (nm.hidden_base(state['fm_keys']) and not nm.bottom_point(top))
         note = ('{} {} inside a child component. QuickStack places fixtures by the joint origins at the '
                 'top level of the file.'.format(', '.join(child), 'is' if len(child) == 1 else 'are'))
         if top_errs:          # needed for placement, but placement can't see them: fail now, not in Orient
-            errs.append(note + ' Run Rig on this file (it adds them at the top level) or move them up.')
+            errs.append(note + (' Add them at the top level.' if kind == nm.CHUCK else     # Rig has no chuck type
+                                ' Run Rig on this file (it adds them at the top level) or move them up.'))
         else:
             warns.append(note + ' They will be ignored.')
     doc, design = state['doc'], state['design']
@@ -572,9 +578,9 @@ def _refresh(inputs, state):
     inputs.itemById('range_jaw').isVisible = kind in nm.JAWED
     if kind in nm.JAWED:
         _fill_range_jaws(inputs, state)
-    _show_ranges(inputs, state, kind in nm.JAWED)
+    _show_ranges(inputs, state, kind == nm.VISE)     # a chuck's range is only for the jaw picked
     inputs.itemById('centering').isVisible = kind == nm.VISE
-    inputs.itemById('carriage').isVisible = kind == nm.VISE
+    inputs.itemById('carriage').isVisible = kind in nm.JAWED
     found = state['fm_keys']
     text = '\n'.join(found) if found else 'No FM_ joint origins found.'
     inputs.itemById('found').text = text
@@ -643,7 +649,7 @@ class _Execute(adsk.core.CommandEventHandler):
                 range_jaw=_range_jaw(inputs, self.state) if kind in nm.JAWED else None,
                 reach=self.state['reach'] if kind in nm.JAWS else None,
                 carriage=self.state['carriages'].get(inputs.itemById('carriage').selectedItem.name)
-                if kind == nm.VISE else None)
+                if kind in nm.JAWED else None)
             lib.save()
             broken = lib.broken_stacks()
             msg = '{} "{}" as {}.\n\nLibrary: {}'.format(

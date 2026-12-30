@@ -364,7 +364,7 @@ class Library(object):
             errs.append('Enter a jaw type (e.g. "6in Kurt") so jaws can be matched to it.')
         if kind == nm.CHUCK and not jaw_counts:
             errs.append('Enter the jaw counts this chuck can run, e.g. 3, 6.')
-        if kind == nm.VISE and carriage:
+        if kind in nm.JAWED and carriage:
             ce = self.item(carriage)
             if ce is None or ce['kind'] != nm.CARRIAGE:
                 errs.append('The sliding carrier is not a registered sliding carrier.')
@@ -404,7 +404,7 @@ class Library(object):
                            ('range_jaw', range_jaw if kind in nm.JAWED and ranges_cm and range_jaw else None),
                            ('reach_cm', copy.deepcopy(reach) if kind in nm.JAWS and reach else None),
                            ('centering', False if kind == nm.VISE and not centering else None),
-                           ('carriage', carriage if kind == nm.VISE and carriage else None)):
+                           ('carriage', carriage if kind in nm.JAWED and carriage else None)):
             if value is None:
                 entry.pop(key, None)
             else:
@@ -564,12 +564,12 @@ class Library(object):
             errs.append('"{}" is a {} and cannot be the main workholding.'.format(
                 fixture['name'], nm.KIND_LABELS[fixture['kind']].lower()))
             return errs
-        if fixture['kind'] == nm.CHUCK:
-            # Register accepts chucks, but placing one isn't finished: refuse here rather than fail
-            # halfway through Orient.
-            errs.append('Chuck stacks can\'t be built yet (chuck support isn\'t finished). Use a vise or '
-                        'a fixture for now.')
         fkeys = fixture['joint_origins']
+        base = s.get('riser') or s.get('plate') or {}
+        if any(nm.leaf(k) == nm.stud_name(base.get('pattern')) for k in nm.hidden_base(fkeys)):
+            errs.append('{0}: its stud point {1} is inside a component, so it can\'t be put on a plate. Open {0}, add '
+                        '{1} at the top level of the file, then save and register it again.'.format(
+                            fixture['name'], nm.stud_name(base.get('pattern'))))
 
         adapter = s.get('adapter')
         if adapter:
@@ -670,12 +670,16 @@ class Library(object):
             errs.append('{} has no reversed grip (FM_GripRev). Re-run RigFixture on the jaw file, '
                         'save, and register it again.'.format(je['name']))
         seat = jaws.get('seat', nm.SEAT_STEP)
-        allowed = list(nm.jaw_seat_options(je['joint_origins']))
+        chuck = fixture['kind'] == nm.CHUCK
+        turned = bool(jaws.get('reversed')) or jaws.get('position') == 'R'
+        if chuck and je['kind'] == nm.SOFT_JAW:
+            errs.append('Soft jaws can\'t be used on a chuck yet: Soft Jaws only cuts them for a vise. Use hard jaws.')
+        allowed = list(nm.jaw_seat_options(je['joint_origins'], turned and chuck))
         if fixture['kind'] == nm.VISE and nm.has(fkeys, nm.BASE_TOP):
             allowed.append(nm.SEAT_BASE_TOP)
         if seat not in allowed:
             errs.append('Seat "{}" is not available with {}.'.format(
-                nm.SEAT_LABELS.get(seat, seat), je['name']))
+                nm.seat_labels(fixture['kind']).get(seat, seat), je['name'] + (' reversed' if turned else '')))
         if fixture['kind'] == nm.CHUCK and jaws.get('count') not in fixture.get('jaw_counts', []):
             errs.append('{} runs {} jaws, not {}.'.format(
                 fixture['name'], ' or '.join(str(c) for c in fixture.get('jaw_counts', [])),
@@ -739,6 +743,11 @@ class Library(object):
             return None, None
         entered, ref = tuple(entered), holder.get('range_jaw')
         seat = jaws.get('seat') or nm.SEAT_STEP
+        if holder.get('kind') == nm.CHUCK:
+            # Only for the jaw it was typed for, at the chuck face. Another jaw or step has its own
+            # diameters, which aren't worked out here: no range, so nothing is refused by mistake.
+            own = entered if ref in (None, jaws.get('urn')) and seat == nm.SEAT_STEP else None
+            return own, own
         if ref and ref == jaws.get('urn') and seat in (nm.SEAT_STEP, nm.SEAT_BASE_TOP):
             return entered, entered                     # the vendor's own numbers, as they are
         return entered, RE.shifted(entered, (self.item(ref) or {}).get('reach_cm'),
@@ -840,7 +849,7 @@ class Library(object):
             if stack.get(part):
                 need(stack[part].get('urn'), what)
         holder = need(stack.get('fixture'), 'vise/fixture')
-        if holder is not None and holder['kind'] == nm.VISE:
+        if holder is not None and holder['kind'] in nm.JAWED:
             need((stack.get('jaws') or {}).get('urn'), 'jaws')
             if holder.get('carriage'):
                 need(holder['carriage'], None)

@@ -35,6 +35,15 @@ class Loose(FusionStandIn):
                      joints=[NS(occurrenceOne=screw, occurrenceTwo=base)])
         self.assertEqual(self.loose(comp('root', occ('fixture:1', inner, pinned=True))), ['Stray:1'])
 
+    def test_joint_to_a_part_inside_holds_the_component(self):
+        for pinned, want in ((True, []), (False, ['Adapter:1'])):
+            base, part = occ('Body:1', pinned=True), occ('Part:1', pinned=pinned)
+            adapter = occ('Adapter:1', comp('adapter', part))
+            proxy = occ('Part:1', pinned=pinned)
+            proxy.assemblyContext = adapter
+            root = comp('root', base, adapter, joints=[NS(occurrenceOne=proxy, occurrenceTwo=base)])
+            self.assertEqual(self.loose(root), want)
+
     def test_rigid_group_with_nothing_grounded_is_loose(self):
         a, b = occ('A:1'), occ('B:1')
         self.assertEqual(self.loose(comp('root', a, b, groups=[[a, b]])), ['A:1', 'B:1'])

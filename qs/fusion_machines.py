@@ -473,8 +473,8 @@ class StackController(object):
                 cur = 'A' if 'A' in positions else positions[0]
             _fill(i.itemById('jawpos'), positions, cur)
             i.itemById('count').isVisible = h['kind'] == nm.CHUCK
-            _fill(i.itemById('count'), [str(c) for c in h.get('jaw_counts', [2])],
-                  str(jaws.get('count')) if jaws.get('count') else None)
+            counts = h.get('jaw_counts') or [2]
+            _fill(i.itemById('count'), [str(c) for c in counts], str(nm.start_jaw_count(counts, jaws.get('count'))))
         self._jaws_changed(jaws)
         self._plate_changed()
 
@@ -484,14 +484,28 @@ class StackController(object):
         je = self.jaws.get(_sel(i, 'jaws')) if h and h['kind'] in nm.JAWED else None
         if je is None:
             return
-        seats = list(nm.jaw_seat_options(je['joint_origins']))
-        if h['kind'] == nm.VISE and nm.has(h['joint_origins'], nm.BASE_TOP):
-            seats.append(nm.SEAT_BASE_TOP)
-        cur = (jaws or {}).get('seat', nm.SEAT_STEP)
-        _fill(i.itemById('seat'), [nm.SEAT_LABELS[x] for x in seats], nm.SEAT_LABELS.get(cur))
         rev = i.itemById('reversed')
         rev.isVisible = nm.is_reversible(je['joint_origins'])
         rev.value = bool((jaws or {}).get('reversed') or (jaws or {}).get('position') == 'R') and rev.isVisible
+        self._fill_seats(h, je, (jaws or {}).get('seat', nm.SEAT_STEP))
+
+    def _fill_seats(self, h, je, cur):
+        """Stock sits on. A chuck's jaws can have other steps when they are reversed."""
+        turned = h['kind'] == nm.CHUCK and self.inputs.itemById('reversed').value
+        seats, labels = list(nm.jaw_seat_options(je['joint_origins'], turned)), nm.seat_labels(h['kind'])
+        if h['kind'] == nm.VISE and nm.has(h['joint_origins'], nm.BASE_TOP):
+            seats.append(nm.SEAT_BASE_TOP)
+        _fill(self.inputs.itemById('seat'), [labels[x] for x in seats], labels.get(cur))
+
+    def _seat(self, h):
+        label = _sel(self.inputs, 'seat')
+        return next((k for k, v in nm.seat_labels(h['kind']).items() if v == label), nm.SEAT_STEP)
+
+    def _reversed_changed(self):
+        h = self.holders.get(_sel(self.inputs, 'holder'))
+        je = self.jaws.get(_sel(self.inputs, 'jaws')) if h and h['kind'] == nm.CHUCK else None
+        if je is not None:
+            self._fill_seats(h, je, self._seat(h))
 
     def _adapter_changed(self, adapter=None):
         """Mounting spots on the chosen adapter plate (the group is hidden with no adapters)."""
@@ -603,6 +617,8 @@ class StackController(object):
             self._holder_changed()
         elif inp.id == 'jaws':
             self._jaws_changed()
+        elif inp.id == 'reversed':
+            self._reversed_changed()
         elif inp.id == 'plate':
             self._plate_changed()
         elif inp.id == 'adapter':
@@ -649,11 +665,9 @@ class StackController(object):
                            'rotation': nm.ROTATIONS[ROT_LABELS.index(_sel(i, 'rotation2'))]}
         if h and h['kind'] in nm.JAWED:
             je = self.jaws.get(_sel(i, 'jaws'))
-            seat_label = _sel(i, 'seat')
-            seat = next((k for k, v in nm.SEAT_LABELS.items() if v == seat_label), nm.SEAT_STEP)
             s['jaws'] = {'urn': je['urn'] if je else None, 'position': _sel(i, 'jawpos'),
                          'reversed': bool(i.itemById('reversed').value and i.itemById('reversed').isVisible),
-                         'seat': seat}
+                         'seat': self._seat(h)}
             if h['kind'] == nm.CHUCK:
                 s['jaws']['count'] = int(_sel(i, 'count'))
         else:

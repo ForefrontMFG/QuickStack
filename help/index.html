@@ -702,13 +702,28 @@
         </ul>
       </div>
     </details>
+    <details class="sub" id="stack-chuck" data-find="chuck 2 3 4 6 jaw round bar diameter collet step reversed lathe">
+      <summary>Chucks</summary>
+      <div>
+        <p>For a self-centering chuck whose jaws all move together. Register the chuck and one of its jaws with the same <a href="#register-type">jaw type</a>. In <b>Jaw counts (chuck)</b> type how many jaws it can run, for example <code>2, 3, 6</code>.</p>
+        <ul>
+          <li><b>Number of jaws</b>: jaw 1 goes on the chuck's one jaw mount and the rest are spaced evenly around its center. A new stack starts with the most the chuck can run.</li>
+          <li><b>Stock sits on</b>: <b>Chuck face</b>, or <b>Jaw step 1</b> / <b>Jaw step 2</b> on stepped jaws. <b>Reversed jaws</b> can have their own steps.</li>
+          <li><b>Stock in Orient Part</b>: a cylinder, <b>Standing on Z</b>. The jaws close on its diameter. A round solid you pick works too.</li>
+          <li><b>OP 2 and later</b>: the jaws close on the part's full width. If they grip a smaller diameter, type it in <b>Jaws close on</b>.</li>
+          <li><b>Base jaws that slide</b>: if you want them to move with the jaws, make one base jaw its own file with <code>FM_Bolt</code> where the top jaw bolts on (Z up, X toward the center of the chuck). Register it as a <b>Sliding carrier</b>, then pick it when you register the chuck. One goes under every jaw.</li>
+          <li><b>Clamping range</b>: diameters, for the jaw picked under <b>Range above is for</b>, sitting on the chuck face. Other jaws and steps aren't checked.</li>
+        </ul>
+        <p>Soft jaws on a chuck aren't supported yet, and Rig doesn't have a chuck type: add the <a href="#names">joint origins</a> by hand.</p>
+      </div>
+    </details>
     <details class="sub" id="stack-check" data-find="collision interference overlap red yellow">
       <summary>Show in 3D and Check fit</summary>
       <div>
         <p>Both happen after you click OK, in a new design you can close without saving.</p>
         <ul>
           <li><b>Show in 3D after saving</b>: opens the stack with the jaws at the middle of their range, so you can see it goes together the way you want.</li>
-          <li><b>Check fit after saving</b>: builds the stack at its smallest and largest opening and lists every overlap between its parts. It takes a few seconds. A vise with no clamping range is checked at 2&nbsp;in only.
+          <li><b>Check fit after saving</b>: builds the stack at its smallest and largest opening and lists every overlap between its parts. Faces that only touch don't count. It takes a few seconds. A vise with no clamping range is checked at 2&nbsp;in only.
             <ul>
               <li><b>✖ red</b>: parts run into each other. Usually a mount picked at the wrong place or height in Rig, a clamping range past what the vise really does, or a wrong position or rotation. Fix it and check again.</li>
               <li><b>? yellow</b>: shaped like a bolt, screw or pin in its hole. Vendors draw tapped holes at drill size, so this is usually normal. Look at it if it isn't a bolt, screw or pin.</li>
@@ -872,7 +887,8 @@
   <tr><td>Adapter plate</td><td><code>FM_PlateMount</code>, <code>FM_WCS</code>, mounting spots <code>FM_AP_Center</code> …</td></tr>
   <tr><td>Riser</td><td><code>FM_ZP_96</code> underneath, <code>FM_ZP_Center_96</code> on top</td></tr>
   <tr><td>Vise</td><td><code>FM_ZP_96</code> (or <code>FM_Bottom</code> if it only bolts down), <code>FM_Center</code>, <code>FM_JawSeat_A1</code> / <code>A2</code>, reversed <code>FM_JawSeat_R1</code> / <code>R2</code>. With jaw 2 on a separate carrier: <code>FM_JawSeat_A1</code> and <code>FM_Slide</code></td></tr>
-  <tr><td>Jaw</td><td><code>FM_Bolt</code>, <code>FM_Grip</code>, reversed <code>FM_GripRev</code></td></tr>
+  <tr><td>Chuck</td><td><code>FM_ZP_96</code> (or <code>FM_Bottom</code>), <code>FM_Center</code> on its axis, one <code>FM_JawSeat_A1</code> on a jaw slot</td></tr>
+  <tr><td>Jaw</td><td><code>FM_Bolt</code>, <code>FM_Grip</code>, reversed <code>FM_GripRev</code>. Stepped chuck jaws add <code>FM_Grip2</code> / <code>FM_Grip3</code>, reversed <code>FM_GripRev2</code> / <code>FM_GripRev3</code></td></tr>
   <tr><td>Sliding carrier</td><td><code>FM_Bolt</code> at the jaw's screw holes (X points out of the jaw face), <code>FM_Bolt_B</code> for a second jaw position, <code>FM_Slide</code> on its bottom</td></tr>
   <tr><td>Fixture</td><td><code>FM_Mount</code>; <code>FM_ZP_96</code> or <code>FM_Bottom</code> to sit on a plate</td></tr>
 </table></div>

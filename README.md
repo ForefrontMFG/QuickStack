@@ -38,7 +38,7 @@ Keep jobs local wins over both.
 | Adapter plate | `FM_PlateMount` (bottom, on the pallet), `FM_WCS` (top centre), mounting spots `FM_AP_<position>` where a vise, fixture or zero-point plate bolts on |
 | Riser | stud `FM_ZP_<pattern>` underneath, receivers `FM_ZP_<position>_<pattern>` on top (sits between plate and vise) |
 | Vise | `FM_Center`, `FM_JawSeat_<pos>1/2` (X toward centre), optional `FM_BaseTop`, stud `FM_ZP_<pattern>` or `FM_Bottom` (bolts down only) |
-| Chuck | `FM_Center`, one `FM_JawSeat_A1`, stud; jaw counts entered at register (chucks can be registered, but chuck stacks can't be built yet) |
+| Chuck | `FM_Center`, one `FM_JawSeat_A1`, stud; jaw counts entered at register. The jaws are spaced evenly about `FM_Center` and close on the bar's diameter |
 | Hard jaw | `FM_Bolt` (matches the seat), `FM_Grip` (where the part sits), optional `FM_GripRev`, `FM_Grip2/3` |
 | Soft jaw | `FM_Bolt`, `FM_Grip` (the jaw gap is set per job in Orient Part) |
 | Fixture | `FM_Mount` (bottom centre of the stock), stud (or `FM_Bottom`) if it goes on a plate or adapter plate |

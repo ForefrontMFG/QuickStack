@@ -98,6 +98,12 @@ def fixture_grip(fixture_entry):
 SEAT_STEP, SEAT_STEP2, SEAT_STEP3, SEAT_BASE_TOP = 'step', 'step2', 'step3', 'base_top'
 SEAT_LABELS = {SEAT_STEP: 'Jaw step', SEAT_STEP2: 'Jaw step 2', SEAT_STEP3: 'Jaw step 3',
                SEAT_BASE_TOP: 'Top of jaw base'}
+CHUCK_SEAT_LABELS = {SEAT_STEP: 'Chuck face', SEAT_STEP2: 'Jaw step 1', SEAT_STEP3: 'Jaw step 2'}
+
+
+def seat_labels(kind):
+    """{seat: label} for a vise's or a chuck's jaws. A chuck's lowest grip is at its face."""
+    return CHUCK_SEAT_LABELS if kind == CHUCK else SEAT_LABELS
 
 
 def low_inset(jaws, jaw_entry):
@@ -131,6 +137,12 @@ def child_only(keys):
     top = {leaf(k).lower() for k in keys if ':' not in k}
     return sorted({k for k in keys if ':' in k and leaf(k).upper().startswith('FM_')
                    and leaf(k).lower() not in top})
+
+
+def hidden_base(keys):
+    """The points a vise, chuck, fixture or riser sits down by (FM_ZP_<pattern>, FM_Bottom) that are only
+    inside a child component. Placement can't see them, so the piece can't be put on a plate."""
+    return [k for k in child_only(keys) if _STUD_RE.match(leaf(k)) or leaf(k).lower() == BOTTOM.lower()]
 
 
 def find(keys, name):
@@ -240,15 +252,14 @@ def is_base_point(name):
 
 
 def jaw_seats(keys):
-    """{position: [seat numbers]} from FM_JawSeat_<pos><n>, e.g. {'A': [1, 2], 'B': [1, 2]}."""
+    """{position: [seat numbers]} from FM_JawSeat_<pos><n>, e.g. {'A': [1, 2], 'B': [1, 2]}.
+    A seat that is both at the top level and inside a component counts once."""
     out = {}
     for k in keys:
         m = _SEAT_RE.match(leaf(k))
         if m:
-            out.setdefault(m.group(1).upper(), []).append(int(m.group(2)))
-    for v in out.values():
-        v.sort()
-    return out
+            out.setdefault(m.group(1).upper(), set()).add(int(m.group(2)))
+    return {pos: sorted(nums) for pos, nums in out.items()}
 
 
 def seat_name(position, n):
@@ -320,17 +331,41 @@ def grip_name(reversed_=False, seat=SEAT_STEP):
     return base + suffix
 
 
-def jaw_seat_options(jaw_keys):
-    """Which grip steps a jaw offers: [SEAT_STEP, SEAT_STEP2, ...]."""
+def jaw_seat_options(jaw_keys, turned=False):
+    """Which grip steps a jaw offers: [SEAT_STEP, SEAT_STEP2, ...]. turned: with the jaw reversed."""
     out = [SEAT_STEP]
     for seat in (SEAT_STEP2, SEAT_STEP3):
-        if has(jaw_keys, grip_name(False, seat)):
+        if has(jaw_keys, grip_name(turned, seat)):
             out.append(seat)
     return out
 
 
 def is_reversible(jaw_keys):
     return has(jaw_keys, GRIP_REV)
+
+
+def jaw_roles(holder, stack):
+    """['jaw1', 'jaw2', ...]: the jaws a stack places. Two on a vise, the stack's count on a chuck."""
+    kind = (holder or {}).get('kind')
+    if kind not in JAWED:
+        return []
+    n = int((stack.get('jaws') or {}).get('count') or 2) if kind == CHUCK else 2
+    return ['jaw{}'.format(k + 1) for k in range(n)]
+
+
+def carriage_roles(holder, stack):
+    """['carriage1', ...]: the separate sliding carriers a stack places, when its vise / chuck has one
+    registered. One under every jaw that moves: only jaw 2 on a fixed-jaw vise."""
+    if not (holder or {}).get('carriage'):
+        return []
+    roles = ['carriage' + r[3:] for r in jaw_roles(holder, stack)]
+    return roles[1:] if holder.get('kind') == VISE and not holder.get('centering', True) else roles
+
+
+def start_jaw_count(counts, saved=None):
+    """The number of jaws Stack starts on: the saved stack's, else the most the chuck can run."""
+    counts = counts or [2]
+    return saved if saved in counts else max(counts)
 
 
 def jaw_angles(count):

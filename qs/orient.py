@@ -307,6 +307,19 @@ def size_dovetail(stock_w, grip, ratio=None, clamp=None):
     return Dovetail(stock_w, depth, width, (stock_w - width) / 2.0, warnings)
 
 
+def chuck_problem(plan):
+    """Why a centering chuck can't hold this stock, or None. Its jaws all close to one distance from
+    the axis, so the stock has to be round and stand on end. A picked solid only has its box to go by."""
+    shape = getattr(plan, 'shape', 'box')
+    if shape == 'cyl' and plan.axis == AXIS_Z:
+        return None
+    if shape == 'cyl':
+        return 'This bar is lying down; a chuck holds it standing. Set the bar to Standing on Z.'
+    if shape == 'solid' and abs(plan.size[0] - plan.size[1]) < 1e-3:
+        return None
+    return 'A chuck needs round stock standing on end. Set the stock to a cylinder, Standing on Z.'
+
+
 def check_flat_clamp(stock_w, clamp):
     """Raise ValueError if flat jaws can't close on stock_w."""
     if clamp and not (clamp[0] - 1e-9 <= stock_w <= clamp[1] + 1e-9):
