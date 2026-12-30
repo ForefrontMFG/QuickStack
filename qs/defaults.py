@@ -230,13 +230,14 @@ def stack_start(key, rec, built, cfg):
 def template_start(key, choices, rec, built, cfg):
     """The template Orient Part starts with for a setup ('op1', 'softjaw', 'op2' ...): the job's saved
     choice (`choices`; none counts too once the job is built with that op); otherwise the Settings
-    default, which may be the one used in the last Build (cfg['templates'])."""
+    default, which may be the one used in the last Build (cfg['templates']). OP 3 and up have no default of
+    their own: they start with the last one used only when OP 2 does, and otherwise with none."""
     saved = (choices or {}).get(key)
     if saved or (saved == TPL_NONE and built and _op_is_set_up(qo.number(key) or 2, rec, built)):
         return saved
-    want = get(cfg).get(TPL_KEYS.get(key), TPL_LAST)
+    want = get(cfg)[TPL_KEYS.get(key, 'op2_template')]
     if want != TPL_LAST:
-        return want
+        return want if key in TPL_KEYS else TPL_NONE
     last = ((cfg or {}).get('templates') or {}).get(key)
     return last if last and last != TPL_PARENT else TPL_NONE
 

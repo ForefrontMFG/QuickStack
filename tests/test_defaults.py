@@ -189,7 +189,7 @@ class TemplateStarts(unittest.TestCase):
         return D.template_start(key, choices, rec, built, self.CFG if cfg is None else cfg)
 
     def test_new_job(self):
-        self.assertEqual([self.start(k) for k in ('op1', 'op2', 'softjaw', 'op3')], ['def1', '', 'defj', 'last3'])
+        self.assertEqual([self.start(k) for k in ('op1', 'op2', 'softjaw', 'op3')], ['def1', '', 'defj', ''])
 
     def test_last_one_used_until_a_default_is_chosen(self):
         cfg = {'templates': self.CFG['templates']}
@@ -240,6 +240,25 @@ class LaterOpStarts(unittest.TestCase):
         self.assertEqual(D.op_start(3, 'offset', rec, True, self.CFG), 4)
         self.assertEqual(D.op_start(3, 'wcs', rec, True, self.CFG), L.WCS_PALLET)
         self.assertEqual(D.op_start(3, 'offset', {'op3_offset': 1}, True, self.CFG), 2)   # G54 is OP 1's
+
+
+class LaterOpTemplates(unittest.TestCase):
+    """OP 3 and up have no template setting of their own, so they follow OP 2's."""
+    LAST = {'templates': {'op1': 'a', 'op2': 'b', 'op3': 'c', 'softjaw': 's'}}
+
+    def start(self, key, **defaults):
+        return D.template_start(key, {}, {}, False, dict(self.LAST, defaults=defaults))
+
+    def test_last_used_unless_changed(self):
+        self.assertEqual([self.start(k) for k in ('op1', 'op2', 'op3', 'softjaw')], ['a', 'b', 'c', 's'])
+
+    def test_none_means_none_everywhere(self):
+        off = dict(op1_template='', op2_template='', softjaw_template='')
+        self.assertEqual([self.start(k, **off) for k in ('op1', 'op2', 'op3', 'softjaw')], [''] * 4)
+
+    def test_op3_does_not_take_op2s_own_template(self):
+        self.assertEqual((self.start('op2', op2_template='x'), self.start('op3', op2_template='x')), ('x', ''))
+
 
 if __name__ == '__main__':
     unittest.main()
