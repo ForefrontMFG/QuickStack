@@ -608,7 +608,7 @@ class FusionSide(unittest.TestCase):
     def test_op1_wcs_box_point(self):
         from qs import library as L
         for choice, want in ((L.WCS_MODEL_TOP, ('model', 'top')), (L.WCS_STOCK_TOP, ('stock', 'top')),
-                             (L.WCS_STOCK_BOTTOM, ('stock', 'bottom'))):
+                             (L.WCS_STOCK_BOTTOM, ('stock', 'bottom')), (L.WCS_MODEL_BOTTOM, ('model', 'bottom'))):
             with mock.patch.object(self.U, '_origin_box') as box, mock.patch.object(self.U, '_wcs'):
                 self.U._place_wcs(MagicMock(), choice, None, False, [], None)
             self.assertEqual(box.call_args[0][1:3], want)
@@ -679,6 +679,57 @@ class FusionSide(unittest.TestCase):
         self.assertIsNone(self.orient_offsets(dict(rec, op_count=2), True, 'table')[0])
 
     # ------------------------------------------------------------ Fusion library
+
+    def hub(self, name, ext, listed=True, version=7, same_folder=True, known=True, ours=None):
+        """Refresh the library against a Fusion folder with one file in it; returns (uploaded, library here now)."""
+        import importlib
+        H = importlib.import_module('qs.fusion_hublib')
+        path = os.path.join(self.home, 'library.json')
+        was, theirs = {'stacks': {'a': {'id': 'a'}}}, {'stacks': {'a': {'id': 'a'}, 'b': {'id': 'b'}}}
+        df = MagicMock(versionNumber=version, fileExtension=ext, id='f1')
+        df.name = name
+        df.download.side_effect = lambda p, _: not self.write(p, theirs)
+        fold = MagicMock(id='folder')
+        fold.dataFiles.asArray.return_value = [df] if listed else []
+        df.parentFolder.id = 'folder' if same_folder else 'bin'
+        fold.uploadFile.return_value.uploadState = H.adsk.core.UploadStates.UploadFinished
+        fold.uploadFile.return_value.dataFile = None
+        self.write(path, ours or was)
+        self.write(path + '.base', was)
+        self.write(path + '.meta', {'id': 'f1', 'version': 7} if known else {})
+        app = MagicMock()
+        app.data.findFileById.return_value = df
+        with mock.patch.object(H, 'CACHE', path), mock.patch.object(H, 'META', path + '.meta'), \
+                mock.patch.object(H, 'BASE', path + '.base'), mock.patch.object(H, 'folder', return_value=fold), \
+                mock.patch.object(H, '_app', return_value=app):
+            H._refresh({})
+        with open(path) as f:
+            return fold.uploadFile.called, sorted(json.load(f)['stacks'])
+
+    @staticmethod
+    def write(path, data):
+        with open(path, 'w') as f:
+            json.dump(data, f)
+
+    def test_shared_library_is_found_when_fusion_calls_it_htm(self):
+        """Checked in Fusion 2707: "QuickStack library.json" has the file extension 'htm'."""
+        for ext in ('htm', 'json'):
+            self.assertEqual(self.hub('QuickStack library.json', ext), (False, ['a']))              # nothing new
+            self.assertEqual(self.hub('QuickStack library.json', ext, version=8), (False, ['a', 'b']))  # downloaded
+        self.assertEqual(self.hub('QuickStack library', 'json', version=8), (False, ['a', 'b']))
+
+    def test_edits_here_are_merged_with_the_shared_library(self):
+        ours = {'stacks': {'a': {'id': 'a'}, 'c': {'id': 'c'}}}
+        self.assertEqual(self.hub('QuickStack library.json', 'htm', version=8, ours=ours), (True, ['a', 'b', 'c']))
+
+    def test_shared_library_missing_from_the_list_is_not_uploaded_over(self):
+        self.assertEqual(self.hub('QuickStack library.json', 'htm', listed=False), (False, ['a']))
+        self.assertTrue(self.hub('QuickStack library.json', 'htm', listed=False, same_folder=False)[0])
+        self.assertTrue(self.hub('QuickStack library.json', 'htm', listed=False, known=False)[0])   # really empty
+
+    def test_other_files_are_never_taken_for_the_library(self):
+        for name, ext in (('QuickStack library backup.json', 'json'), ('QuickStack library', 'f3d')):
+            self.assertTrue(self.hub(name, ext, known=False)[0], name)
 
     def test_unreadable_copy_is_not_merged_as_empty(self):
         import importlib
