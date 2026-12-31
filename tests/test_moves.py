@@ -220,6 +220,19 @@ class EveryOp(FusionStandIn):
         self.assertLess(src.index('extra_note += self._link_parameters('), at)
         self.assertLess(at, src.index('fusion_setup.build_setups('))
 
+    def test_soft_jaws_leaves_the_stack_on_its_joints(self):
+        """Taking it off and hanging it up again was half the time. Where the jaws can't be cut, it does come off
+        before its parameters go."""
+        with open(self.load('fusion_softjaw').__file__, encoding='utf-8') as f:
+            src = f.read()
+        self.assertEqual(src.count('fusion_move.unlink('), 1)
+        self.assertIn("fusion_move.unlink(self.design, ('op2',), keep=True)", src)
+        lines = [q.strip() for q in src.splitlines()]
+        gone = [k for k, q in enumerate(lines) if q == "fusion_move.forget(self.design, 'op2')"]
+        self.assertEqual(len(gone), 3)
+        for k in gone:
+            self.assertEqual(lines[k - 1], "fusion_move.release(self.design, 'op2')")
+
     def test_adjust_position_has_no_z_on_a_dovetail_fixture(self):
         for grip, shown in ((nm.GRIP_FLAT, True), (nm.GRIP_FIXTURE, False)):
             fj, c = self.controller(grip)
