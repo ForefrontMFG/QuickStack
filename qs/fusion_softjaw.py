@@ -532,6 +532,7 @@ def _cut_jaw(tbm, jaw_proxy, cutters, cusps=(), fillet_r=0.0, bone_r=0.1, notes=
             owner.startEdit()
             # updateBody wants the base feature's SOURCE body: per the API docs, those are what the
             # feature's `bodies` returns while it is in edit mode (sourceBodies came back empty).
+            trail.step('soft jaws: {} open to edit'.format(name))
             src = None
             cands = []
             for coll in ('bodies', 'sourceBodies'):
@@ -547,6 +548,7 @@ def _cut_jaw(tbm, jaw_proxy, cutters, cusps=(), fillet_r=0.0, bone_r=0.1, notes=
                 raise RuntimeError('no matching source body ({} in the feature)'.format(len(cands)))
             if owner.updateBody(src, result) is False:
                 raise RuntimeError('Fusion refused the updated body')
+            trail.step('soft jaws: {} swapped, closing the edit'.format(name))
             owner.finishEdit()
             swapped = True
             trail.step('soft jaws: {} cut in its own base feature'.format(name))
@@ -678,6 +680,27 @@ def _blank_jaw(lib, stack):
         return None
 
 
+def _keep_uncut(jaw_list, blank, cut_before):
+    """Give each jaw its hidden uncut copy (the OP2 Softjaws stock) before the pocket is cut. Jaws Build
+    placed have one already; this is for jobs built before that. blank: the library's jaw. cut_before: these
+    jaws may have a pocket, so without the blank there's nothing uncut to copy."""
+    from . import fusion_stack
+    tbm = adsk.fusion.TemporaryBRepManager.get()
+    by_jaw = {}
+    for jb in jaw_list:
+        occ = jb.assemblyContext
+        if occ is not None and not fusion_stack.uncut_bodies(occ):
+            by_jaw.setdefault(occ.fullPathName, []).append(jb.nativeObject or jb)
+    for bodies in by_jaw.values():
+        from_blank = [blank is not None and _same_box(blank, b) for b in bodies]
+        if cut_before and not any(from_blank):
+            trail.step('soft jaws: no uncut copy for {} (already cut, no blank)'.format(bodies[0].name))
+            continue
+        fusion_stack.add_uncut(bodies[0].parentComponent,
+                               [tbm.copy(blank if same else b) for b, same in zip(bodies, from_blank)])
+        trail.step('soft jaws: uncut copy of {} kept as stock'.format(bodies[0].name))
+
+
 def _fresh_jaws(jaw_list):
     """Jaw bodies as they are now (the cut replaced each body), for the volume check."""
     out = []
@@ -685,7 +708,7 @@ def _fresh_jaws(jaw_list):
         occ = jb.assemblyContext
         if occ is None:
             continue
-        out.extend(b for b in occ.bRepBodies if b.isSolid and b.isVisible)
+        out.extend(b for b in occ.bRepBodies if b.isSolid and b.isVisible and not SJ.is_uncut(b.name))
     return out
 
 
@@ -821,7 +844,7 @@ class _Controller(object):
         # pointing at deleted jaws, which Fusion can't recover from.
         moved, failed = None, False
         from . import fusion_move
-        fusion_move.unlink(self.design, ('op2',))
+        fusion_move.unlink(self.design, ('op2',), keep=True)      # still on its joints: moved by their numbers
         if fusion_stack.jaws_are_copies(self.design, 'op2'):
             try:
                 moved = fusion_stack.reposition_stack(self.design, self.lib, self.stack, opening, depth,
@@ -835,6 +858,7 @@ class _Controller(object):
             # It has to be built again: check its fixtures BEFORE the old stack is taken out.
             problem = fusion_stack.stack_problem(self.lib, self.stack)
             if problem:
+                fusion_move.release(self.design, 'op2')
                 fusion_move.forget(self.design, 'op2')
                 _ui().messageBox('The soft jaws were not cut: the OP 2 stack "{}" has to be placed again, and it '
                                  'can\'t be right now. The old one was not taken out.\n\n{}{}'.format(
@@ -869,8 +893,10 @@ class _Controller(object):
                     pass
                 proxy = occ.createForAssemblyContext(group)
                 for b in proxy.bRepBodies:
-                    jaws.add(b)
+                    if not SJ.is_uncut(b.name):
+                        jaws.add(b)
         if jaws.count == 0:
+            fusion_move.release(self.design, 'op2')
             fusion_move.forget(self.design, 'op2')
             _ui().messageBox('No soft jaws found in the OP 2 stack.', 'QuickStack Soft Jaws')
             return
@@ -881,6 +907,7 @@ class _Controller(object):
                 by_occ[occ.fullPathName] = occ.component.entityToken
         if len(set(by_occ.values())) < len(by_occ):
             # Both jaws share one component: cutting one would cut (or overwrite) the other.
+            fusion_move.release(self.design, 'op2')
             fusion_move.forget(self.design, 'op2')
             _ui().messageBox('Both soft jaws are the same component here, so they can\'t be cut separately. '
                              'Run Build Job again (the jaws are then brought in as separate copies), then '
@@ -891,6 +918,12 @@ class _Controller(object):
         corner_cl = max(0.0, i.itemById('corner_cl').value)
         style = {lab: key for key, lab in SJ.RELIEF_LABELS}[i.itemById('relief_style').selectedItem.name]
         blank = _blank_jaw(self.lib, self.stack)
+        try:
+            _keep_uncut([jaws.item(k) for k in range(jaws.count)], blank,
+                        cut_before=bool(self.saved.get('opening_cm')) and not self.rebuilt)
+        except Exception as ex:                       # the setup says so: its stock is a box then
+            fusion_setup.clear_api_error()
+            trail.step('soft jaws: uncut copies not made ({})'.format(ex))
         made, notes, jaws_cut, jaw_total = cut_jaws(self.design, jaws, self.held, depth, rest, tool, slices,
                                                     fillet, corner_cl, blank=blank, relief_style=style)
         link_notes = self._link(opening, held, shift)

@@ -19,6 +19,7 @@ import adsk.cam
 from . import trail
 from . import names as nm
 from . import ops as qo
+from . import softjaw as SJ
 from .library import (WCS_MODEL_TOP, WCS_PALLET, WCS_PLATE_TOP, PLATE_WCS_CHOICES, WCS_LABELS, WCS_STOCK_TOP,
                       WCS_STOCK_BOTTOM, WCS_MODEL_BOTTOM, OP2_WCS_DEFAULT,
                       OP1_OFFSET, OP2_OFFSET_DEFAULT, offset_label)
@@ -240,7 +241,7 @@ def _bodies(occ):
         o = stack.pop()
         out.extend(o.bRepBodies)
         stack.extend(o.childOccurrences)
-    return [b for b in out if b.isSolid]
+    return [b for b in out if b.isSolid and not SJ.is_uncut(b.name)]
 
 
 def dump_parameters(setup, path):
@@ -340,12 +341,17 @@ def clear_api_error(cam=None):
             pass
 
 
-def _find_or_create(cam, name, models, notes):
+def _find_or_create(cam, name, models, notes, machine=None):
     setup = find_setup(cam, name)
     if setup is None:
         inp = _setup_input(cam)
         inp.models = models
         inp.name = name
+        if machine is not None:
+            try:
+                inp.machine = machine                  # quicker than on a finished setup; _assign_machine checks it
+            except Exception:
+                clear_api_error(cam)
         try:
             return cam.setups.add(inp), True
         except Exception as ex:
@@ -684,13 +690,18 @@ def _orient_to(setup, jo, notes, root=None, groups=None):
                         occs=groups)
 
 
+def _own_bodies(occ):
+    """An occurrence's bodies, without a soft jaw's hidden uncut copy."""
+    return [b for b in occ.bRepBodies if not SJ.is_uncut(b.name)]
+
+
 def _plane_faces(occs):
     """Flat faces of these occurrences and everything in them (in the job's coordinates)."""
     out, todo = [], list(occs or [])
     while todo:
         occ = todo.pop()
         try:
-            for b in occ.bRepBodies:
+            for b in _own_bodies(occ):
                 for f in b.faces:
                     if f.geometry.surfaceType == adsk.core.SurfaceTypes.PlaneSurfaceType:
                         out.append(f)
@@ -706,7 +717,7 @@ def _line_edges(occs):
     while todo:
         occ = todo.pop()
         try:
-            for b in occ.bRepBodies:
+            for b in _own_bodies(occ):
                 for e in b.edges:
                     if e.geometry.curveType == adsk.core.Curve3DTypes.Line3DCurveType:
                         out.append(e)
@@ -959,6 +970,66 @@ def _box_stock(setup, notes, top=0.0):
             notes.append('{}: {}'.format(pname, ex))
 
 
+BOX_JAWS = ('⚠ Stock is a box around the jaws: QuickStack has no copy of them from before they were cut. Go online '
+            'and run Soft Jaws again.')
+
+
+def _jaw_stock(setup, jaws, notes):
+    """OP2 Softjaws' stock: the jaws as they were before Soft Jaws cut them (their hidden uncut copies), or a
+    box around them when a jaw has none."""
+    from . import fusion_stack
+    uncut = [fusion_stack.uncut_bodies(o) for o in jaws]
+    if uncut and all(uncut):
+        try:
+            if setup.stockMode != adsk.cam.SetupStockModes.SolidStock:
+                setup.stockMode = adsk.cam.SetupStockModes.SolidStock
+            err = _assign(setup, 'stockSolids', ['job_stockSolid', 'job_stock_solid'],
+                          [b for bodies in uncut for b in bodies])
+        except Exception as ex:
+            err = str(ex)
+        if not err:
+            return
+        clear_api_error()
+        trail.step('softjaw setup: uncut jaws not taken as stock ({})'.format(err))
+    notes.append(BOX_JAWS)
+    _box_stock(setup, notes)
+
+
+def _our_jaw_stock(setup):
+    """Is the OP2 Softjaws stock QuickStack's own (the uncut jaws, or the plain box older versions set)? One
+    the user picked is left alone."""
+    modes = adsk.cam.SetupStockModes
+    if setup.stockMode == modes.SolidStock:
+        return all(SJ.is_uncut(b.name) for b in setup.stockSolids)
+    if setup.stockMode != modes.RelativeBoxStock:
+        return False
+    offsets = [setup.parameters.itemByName('job_stockOffset' + k) for k in ('Sides', 'Top', 'Bottom')]
+    return all(p is not None and abs(p.value.value) < 1e-6 for p in offsets)
+
+
+def _jaw_stock_later(design, setup, group):
+    """A job from before the uncut jaws were the stock: change its OP2 Softjaws setup over once the dialog has
+    closed. Nothing when it has them already, or has a stock the user picked. Returns notes."""
+    from . import fusion_stack, fusion_templates as ft
+    if setup.stockMode != adsk.cam.SetupStockModes.RelativeBoxStock or not _our_jaw_stock(setup):
+        return []
+    if not all(fusion_stack.uncut_bodies(o) for o in _jaws_and_rest(group)[0]):
+        return [BOX_JAWS]
+
+    def change():
+        now = find_setup(_cam(adsk.core.Application.get()), ft.SOFTJAW_SETUP)
+        stack = fusion_stack._group(design, create=False, key='op2')
+        if now is None or stack is None:
+            return
+        trail.step('softjaw setup: stock from a box to the uncut jaws')
+        notes = []
+        _jaw_stock(now, _jaws_and_rest(stack)[0], notes)
+        if notes:
+            adsk.core.Application.get().userInterface.messageBox('\n'.join(notes), 'QuickStack Soft Jaws')
+    queue_call(change)
+    return ['its stock changes to the uncut jaws after you close this message.']
+
+
 def _previous_stock(setup, notes):
     """Stock = what the preceding setup leaves."""
     mode = next((getattr(adsk.cam.SetupStockModes, n) for n in dir(adsk.cam.SetupStockModes)
@@ -1180,7 +1251,7 @@ def build_setups(app, part, stock, fixtures, dovetail, machine_url='', prep_fixt
         notes = []
         had_op1 = find_setup(cam, OP1_NAME) is not None
         trail.step('setups: Prep model')
-        prep, created = _find_or_create(cam, PREP_NAME, stock_bodies, notes)
+        prep, created = _find_or_create(cam, PREP_NAME, stock_bodies, notes, prep_machine)
         prep_new = created
         if prep_new:
             trail.step('setups: Prep stock and WCS')
@@ -1217,7 +1288,7 @@ def build_setups(app, part, stock, fixtures, dovetail, machine_url='', prep_fixt
     # OP 1: part in the stack.
     notes = []
     trail.step('setups: OP 1 model')
-    op1, op1_new = _find_or_create(cam, OP1_NAME, part_bodies, notes)
+    op1, op1_new = _find_or_create(cam, OP1_NAME, part_bodies, notes, machine)
     if op1_new:
         _put_before(op1, later_names + [SOFTJAW_SETUP_NAME], cam, notes)
     trail.step('setups: OP 1 stock')
@@ -1253,7 +1324,8 @@ def build_setups(app, part, stock, fixtures, dovetail, machine_url='', prep_fixt
         name, key = op['name'], op['key']
         notes = []
         trail.step('setups: {} model'.format(name))
-        setup, new = _find_or_create(cam, name, part_bodies, notes)
+        op_machine = _mach(op['machine_url']) if op['machine_url'] else machine
+        setup, new = _find_or_create(cam, name, part_bodies, notes, op_machine)
         if new:
             # Right after the op before: its stock is "from preceding setup", so nothing else may
             # sit between.
@@ -1289,7 +1361,7 @@ def build_setups(app, part, stock, fixtures, dovetail, machine_url='', prep_fixt
                     notes.append('Run Soft Jaws again: the jaws are back to blanks.')
                 queue_fixtures(name, key)
         trail.step('setups: {} machine'.format(name))
-        _assign_machine(setup, _mach(op['machine_url']) if op['machine_url'] else machine, notes)
+        _assign_machine(setup, op_machine, notes)
         if new:
             _job_template(cam, setup, key, notes)
         else:
@@ -1699,6 +1771,8 @@ def _still_on(setup, group):
             return 'part'
         if on(setup.fixtures):
             return 'fixtures'
+        if on(setup.stockSolids):
+            return 'stock'
         for pname in _STACK_PICKS:
             p = setup.parameters.itemByName(pname)
             if p is not None and on(p.value.value or []):
@@ -1764,6 +1838,8 @@ def _softjaws_to_new(design):
                 notes.append(err)
             _fixtures(setup, rest, notes)
             _repoint_wcs(setup, [group], notes)
+            if _our_jaw_stock(setup):
+                _jaw_stock(setup, jaws, notes)
         finally:
             group.isLightBulbOn = shown
         for n in notes:
@@ -1855,9 +1931,9 @@ def _jaws_now_cut(design):
 
 def build_softjaw_setup(design, zero=None, cut=True):
     """Create the OP2 Softjaws setup (after OP 2 in the list) for cutting the jaws: model = the
-    cut soft jaws, stock = their box, WCS = model box top center, or with `zero` (WCS choice, work
-    offset; library.softjaw_zero) the same point on the plate and offset as OP 1, fixtures = the rest of the
-    OP 2 stack, machine = OP 2's, toolpaths from the template picked in New Job. An existing
+    cut soft jaws, stock = the same jaws before they were cut (_jaw_stock), WCS = model box top center,
+    or with `zero` (WCS choice, work offset; library.softjaw_zero) the same point on the plate and
+    offset as OP 1, fixtures = the rest of the OP 2 stack, machine = OP 2's, toolpaths from the template picked in New Job. An existing
     one is left as it is (Build's, made before the jaws were cut, gets its toolpaths now), except that
     toolpaths it never had are generated (not while an old OP 2
     stack is still in the job: the setup may be on its jaws). cut: the jaws have their
@@ -1874,19 +1950,22 @@ def build_softjaw_setup(design, zero=None, cut=True):
     if kept is not None and waiting is not None:
         if not cut:
             return []
-        if _uses_stack(kept, fusion_stack._group(design, create=False, key='op2')):
+        group = fusion_stack._group(design, create=False, key='op2')
+        if _uses_stack(kept, group):
             waiting.deleteMe()
             if not kept.allOperations.count:
-                return _jaws_now_cut(design)
+                return _jaw_stock_later(design, kept, group) + _jaws_now_cut(design)     # stock before toolpaths
     if kept is not None:
         if fusion_stack.has_retired(design, 'op2'):
             # It's on the old jaws until this closes: toolpaths made now look fine and are wrong.
             _softjaws_to_new(design)
             return ['OP2 Softjaws goes onto the new jaws after you close this message; no toolpaths generated. '
                     'Re-pick anything its toolpaths had on the old jaws, then right-click OP2 Softjaws > Generate.']
-        missing = []
+        group = fusion_stack._group(design, create=False, key='op2')
+        missing = _jaw_stock_later(design, kept, group) if group and _uses_stack(kept, group) else []
+        had = len(missing)
         _missing_toolpaths(kept, design, 'softjaw', missing)
-        if missing and not ft.has_toolpaths(kept):
+        if len(missing) > had and not ft.has_toolpaths(kept):
             return ['OP2 Softjaws setup kept (same jaw bodies, re-cut).'] + missing
         return ['OP2 Softjaws setup kept (same jaw bodies, re-cut): regenerate its toolpaths.'] + missing
     group = fusion_stack._group(design, create=False, key='op2')
@@ -1914,7 +1993,7 @@ def build_softjaw_setup(design, zero=None, cut=True):
     # placed right above OP 2 would become OP 2's stock (and moving it there crashed Fusion).
     op2 = find_setup(cam, OP2_NAME)
     trail.step('softjaw setup: stock and WCS')
-    _box_stock(setup, notes)
+    _jaw_stock(setup, jaws, notes)
     # The OP 2 stack sits turned over in the job (like OP 2 itself), so the jaw tops face world
     # -Z: same WCS as OP 2, which lands on the jaw top center with Z toward the spindle.
     # X opposite to OP 1's, as the jaws sit on the machine for cutting.

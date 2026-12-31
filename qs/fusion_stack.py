@@ -11,6 +11,7 @@ import adsk.fusion
 from . import moves
 from . import names as nm
 from . import ops as qo
+from . import softjaw as SJ
 from . import xform as X
 from . import trail
 from .fusion_job import (ATTR, STOCK_NAME, _recompute, _health, _unground, _fmt_matrix,
@@ -294,6 +295,36 @@ def _insert_copy(design, group, urn, label, df=None):
     return native
 
 
+def add_uncut(comp, copies):
+    """Put these (temporary bodies, in the jaw's own coordinates) in a soft jaw's component as its hidden
+    uncut copy: the stock for cutting the jaws. All or nothing: one that isn't named and hidden would be taken
+    for a jaw."""
+    had = list(comp.bRepBodies)
+    bf = comp.features.baseFeatures.add()
+    bf.startEdit()
+    try:
+        for tb in copies:
+            comp.bRepBodies.add(tb, bf)
+    finally:
+        bf.finishEdit()
+    bf.name = SJ.UNCUT_FEATURE
+    # Named after the edit: with Manufacture open, a name given during it is lost (checked in Fusion).
+    new = [b for b in comp.bRepBodies if not any(b == h for h in had)]
+    ok = len(new) == len(copies)
+    for b in new if ok else ():
+        b.name = SJ.UNCUT_BODY
+        b.isLightBulbOn = False
+        ok = ok and SJ.is_uncut(b.name) and not b.isLightBulbOn
+    if not ok:
+        bf.deleteMe()
+        raise RuntimeError('the uncut copy of {} could not be named and hidden'.format(comp.name))
+
+
+def uncut_bodies(occ):
+    """The uncut copy in a soft jaw's occurrence ([] in a job from before QuickStack kept one)."""
+    return [b for b in occ.bRepBodies if SJ.is_uncut(b.name)]
+
+
 def _insert_local(design, group, df, urn, label):
     """Fixture made local to the job: a copy of its bodies and FM_ origins (from this computer's
     offline copy when current). Falls back to insert + break link."""
@@ -329,7 +360,7 @@ def _insert(design, urn, role, label, key='op1', copy=False, like=None):
         return native.createForAssemblyContext(group)
     from . import fusion_fixcache as fc
     df = None
-    if not fc.offline():
+    if not fc.offline() and not (copy and urn in _COPY_CACHE):     # a second soft jaw: read a moment ago
         try:
             df = _find_file(urn, label)
         except RuntimeError:
@@ -453,6 +484,35 @@ def _put(design, key, px, want):
                     px[role].component.name, ', '.join(left)))
 
 
+def _plan(lib, stack, holder, jaw, plate, riser, adapter):
+    """[(role, urn, label)]: every piece of a stack, in the order they come in."""
+    out, two = [], bool(stack.get('plate2'))
+
+    def add(role, item):
+        out.append((role, item['urn'], item['name']))
+    if adapter:
+        add('adapter', adapter)
+    if plate:
+        add('plate', plate)
+    if riser:
+        add('riser', riser)
+        if two:
+            add('riser_b', riser)
+    add('holder', holder)
+    for role in nm.jaw_roles(holder, stack):
+        add(role, jaw)
+    carriage = lib.item(holder.get('carriage')) if holder.get('carriage') else None
+    for role in nm.carriage_roles(holder, stack) if carriage is not None else []:
+        add(role, carriage)
+        if two:
+            add(role + '_b', carriage)
+    if two:
+        add('holder_b', holder)
+        add('jaw1_b', jaw)
+        add('jaw2_b', jaw)
+    return out
+
+
 def place_stack(design, lib, stack, stock_w, drop=0.0, key='op1', held=None, preview=False):
     """Insert and position the stack. Returns a short summary; raises on failure.
     preview: no Stock to joint (Show in 3D); fixtures are copied, and a marker shows where the
@@ -484,28 +544,13 @@ def place_stack(design, lib, stack, stock_w, drop=0.0, key='op1', held=None, pre
         occ = _insert(design, urn, role, label, key, copy=preview or own, like=None if own else first.get(urn))
         first.setdefault(urn, occ)
         return occ
-    if adapter:
-        occs['adapter'] = ins(adapter['urn'], 'adapter', adapter['name'])
-    if plate:
-        occs['plate'] = ins(plate['urn'], 'plate', plate['name'])
-    if riser:
-        occs['riser'] = ins(riser['urn'], 'riser', riser['name'])
-        if stack.get('plate2'):
-            occs['riser_b'] = ins(riser['urn'], 'riser_b', riser['name'])
-    occs['holder'] = ins(holder['urn'], 'holder', holder['name'])
-    jaw_roles = nm.jaw_roles(holder, stack)
-    for role in jaw_roles:
-        occs[role] = ins(jaw['urn'], role, jaw['name'])
-    carriage = lib.item(holder.get('carriage')) if holder.get('carriage') else None
-    car_roles = nm.carriage_roles(holder, stack) if carriage is not None else []
-    for role in car_roles:
-        occs[role] = ins(carriage['urn'], role, carriage['name'])
-        if stack.get('plate2'):
-            occs[role + '_b'] = ins(carriage['urn'], role + '_b', carriage['name'])
-    if stack.get('plate2'):
-        occs['holder_b'] = ins(holder['urn'], 'holder_b', holder['name'])
-        occs['jaw1_b'] = ins(jaw['urn'], 'jaw1_b', jaw['name'])
-        occs['jaw2_b'] = ins(jaw['urn'], 'jaw2_b', jaw['name'])
+    plan = _plan(lib, stack, holder, jaw, plate, riser, adapter)
+    if not preview:
+        from . import fusion_ready
+        occs.update(fusion_ready.bring_in(design, key, plan, {jaw['urn']} if soft else ()) or {})
+    for role, urn, label in plan:
+        if role not in occs:
+            occs[role] = ins(urn, role, label)
 
     res = X.layout_stack(stack, frames_of(occs['plate']) if plate else None, holder,
                    frames_of(occs['holder']), jaw, frames_of(occs['jaw1']) if jaw else None,
@@ -514,6 +559,15 @@ def place_stack(design, lib, stack, stock_w, drop=0.0, key='op1', held=None, pre
                    frames_of(occs['adapter']) if adapter else None)
     if held is not None:
         res = X.place_held(res, held)     # Prep / OP 2: around the block or part where it already is
+
+    if soft and key == 'op2' and not preview:          # the only stack Soft Jaws cuts
+        tbm = adsk.fusion.TemporaryBRepManager.get()
+        for occ in [o for role, o in occs.items() if role.startswith('jaw') and not uncut_bodies(o)]:
+            comp = occ.component
+            try:
+                add_uncut(comp, [tbm.copy(b) for b in comp.bRepBodies if b.isSolid])
+            except Exception as ex:                    # Soft Jaws makes it then
+                trail.step('stack: no uncut copy of {} ({})'.format(comp.name, ex))
 
     want = {role: res['occ'][role] for role in occs}
     if held is None and not preview:                   # OP 1: the stock, with the part in it
