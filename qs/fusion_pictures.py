@@ -52,11 +52,8 @@ def show(inp, path, box):
 
 
 def _size_of(occ):
-    """A piece's box. The quick one is empty until Fusion has redrawn a piece that was just changed."""
-    bb = occ.boundingBox
-    if bb is None or bb.minPoint.distanceTo(bb.maxPoint) < 1e-6:
-        bb = occ.preciseBoundingBox
-    return bb
+    """A piece's box. Not boundingBox: after a piece is moved or cut it can be empty, or say where the piece was."""
+    return occ.preciseBoundingBox
 
 
 def _box(design):

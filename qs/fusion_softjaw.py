@@ -898,9 +898,6 @@ class _Controller(object):
         blank = _blank_jaw(self.lib, self.stack)
         made, notes, jaws_cut, jaw_total = cut_jaws(self.design, jaws, self.held, depth, rest, tool, slices,
                                                     fillet, corner_cl, blank=blank, relief_style=style)
-        # The stack stays on its joints, so nothing else after the cut works the job out again.
-        from .fusion_job import _recompute
-        _recompute(self.design)
         link_notes = self._link(opening, held, shift)
         replaced = any(n.startswith(_REPLACED) for n in notes)
         notes = link_notes + [n for n in notes if not n.startswith(_REPLACED)]

@@ -168,14 +168,15 @@ class BringIn(FusionStandIn):
 
 
 class PieceSize(FusionStandIn):
-    def test_a_piece_fusion_has_not_redrawn_is_measured_exactly(self):
+    def test_the_view_never_uses_fusions_quick_size(self):
+        """After a move or a cut it's empty, or where the piece was before."""
         fp = self.load('fusion_pictures')
-        box = lambda size: mock.MagicMock(minPoint=mock.MagicMock(distanceTo=lambda p: size))
-        quick, exact = box(5.0), box(5.0)
-        piece = lambda b: types.SimpleNamespace(boundingBox=b, preciseBoundingBox=exact)
-        self.assertIs(fp._size_of(piece(quick)), quick)
-        self.assertIs(fp._size_of(piece(box(0.0))), exact)
-        self.assertIs(fp._size_of(piece(None)), exact)
+        P = lambda *v: types.SimpleNamespace(asArray=lambda: v)
+        box = lambda lo, hi: types.SimpleNamespace(minPoint=P(*lo), maxPoint=P(*hi))
+        occ = types.SimpleNamespace(isLightBulbOn=True, boundingBox=box((-9, -9, -9), (9, 9, 9)),
+                                    preciseBoundingBox=box((-1, -2, 8), (1, 2, 23)))
+        root = types.SimpleNamespace(occurrences=[occ], bRepBodies=[])
+        self.assertEqual(fp._box(types.SimpleNamespace(rootComponent=root)), ([-1, -2, 8], [1, 2, 23]))
 
 
 if __name__ == '__main__':

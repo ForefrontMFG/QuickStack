@@ -227,8 +227,6 @@ class EveryOp(FusionStandIn):
             src = f.read()
         self.assertEqual(src.count('fusion_move.unlink('), 1)
         self.assertIn("fusion_move.unlink(self.design, ('op2',), keep=True)", src)
-        cut = src.index('self._link(opening, held, shift)')
-        self.assertIn('_recompute(self.design)', src[src.index('jaw_total = cut_jaws('):cut])
         lines = [q.strip() for q in src.splitlines()]
         gone = [k for k, q in enumerate(lines) if q == "fusion_move.forget(self.design, 'op2')"]
         self.assertEqual(len(gone), 3)
