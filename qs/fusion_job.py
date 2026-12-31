@@ -2959,7 +2959,7 @@ class OrientController(object):
                 trail.step('OK: saving')
                 where = _save(design, 'QuickStack: setups')
                 trail.step('OK: save finished')
-                trail.step('OK: done')
+                trail.step(trail.BUILT)
             except Exception as ex:
                 try:
                     from . import fusion_setup
