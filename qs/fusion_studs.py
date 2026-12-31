@@ -42,8 +42,30 @@ def _own(face):
     return face.nativeObject, to
 
 
-def _plan(face, center, edge, pattern, degrees):
-    """(center, normal, x, four hole centers) in the file's own coordinates."""
+def _outlines(face, flat, cut_at):
+    """(the outer outline, [each opening]) of a face as lists of lines, for studs.misfit. flat: takes a point to the
+    face's (x, y). Openings centered on cut_at are left out: they're the preview's own holes."""
+    outside, openings = [], []
+    for loop in face.loops:
+        lines, mine = [], False
+        for e in loop.edges:
+            g, ev = e.geometry, e.evaluator
+            if hasattr(g, 'center') and any(om.length(om.sub(_vec(g.center), p)) < 1e-4 for p in cut_at):
+                mine = True
+            ok, p0, p1 = ev.getParameterExtents()
+            ok, pts = ev.getStrokes(p0, p1, 0.0005)
+            pts = [flat(_vec(p)) for p in pts]
+            lines += list(zip(pts, pts[1:]))
+        if loop.isOuter:
+            outside = lines
+        elif not mine:
+            openings.append(lines)
+    return outside, openings
+
+
+def _plan(face, center, edge, pattern, degrees, spec, cut_at=()):
+    """(center, normal, x, four hole centers) in the file's own coordinates. cut_at: hole centers a preview has cut
+    into this face already, in its component's coordinates."""
     from .fusion_rig import _location, _normal
     if face.assemblyContext is not None and face.assemblyContext.isReferencedComponent:
         raise S.StudError('This face belongs to a linked file. Open that file and add the studs there.')
@@ -60,12 +82,16 @@ def _plan(face, center, edge, pattern, degrees):
     holes = S.corners(c, n, x, pattern)
     # On the component's own face: for one placed in an assembly, Fusion puts these points off by its position.
     own, to = _own(face)
-    ev = own.evaluator
-    for p in holes:
-        ok, uv = ev.getParameterAtPoint(adsk.core.Point3D.create(*to(p)))
-        if not ok or not ev.isParameterOnFace(uv):
-            raise S.StudError('The {} mm pattern doesn\'t fit on this face here. Pick another Center, turn it, '
-                              'or use a bigger face.'.format(pattern))
+    at, ax, ay = to(c), to(x, True), to(om.cross(n, x), True)
+
+    def flat(p):
+        d = om.sub(p, at)
+        return om.dot(d, ax), om.dot(d, ay)
+    why = S.misfit([flat(to(p)) for p in holes], spec['cbore_dia'] / 20.0 + spec['chamfer'] / 10.0,
+                   *_outlines(own, flat, cut_at))
+    if why:
+        raise S.StudError('The {} mm pattern doesn\'t fit on this face here: {}. Pick another Center, turn it, '
+                          'or use a bigger face.'.format(pattern, why))
     return c, n, x, holes
 
 
@@ -175,6 +201,7 @@ def cut(face, plan, pattern, spec):
 class _Controller(object):
     def __init__(self, cmd):
         self.cmd, self.inputs, self.tokens, self.problem = cmd, cmd.commandInputs, {}, 'Pick the face.'
+        self.cut_at = []                               # where the preview showing now has cut its holes
 
     def build(self):
         from .fusion_register import active_design, load_config
@@ -253,8 +280,8 @@ class _Controller(object):
             raise S.StudError('Pick {} again.'.format(box.name))
         return found[0]
 
-    def _work(self):
-        """(face, plan, pattern, sizes), or StudError."""
+    def _work(self, cut_at=()):
+        """(face, plan, pattern, sizes), or StudError. cut_at: the preview's holes, while they're in the face."""
         spec, face = self._spec(), self._pick('face')
         wrong = S.problems(spec)
         if wrong:
@@ -262,7 +289,16 @@ class _Controller(object):
         if face is None:
             raise S.StudError('Pick the face.')
         turn = math.degrees(self.inputs.itemById('turn').value)
-        return face, _plan(face, self._pick('center'), self._pick('xedge'), self._pattern(), turn), self._pattern(), spec
+        plan = _plan(face, self._pick('center'), self._pick('xedge'), self._pattern(), turn, spec, cut_at)
+        return face, plan, self._pattern(), spec
+
+    def preview(self):
+        """Cut the holes to look at. Fusion has taken the last preview's out by now, and keeps these until the next."""
+        self.cut_at = []
+        face, plan, pattern, spec = self._work()
+        to = _own(face)[1]
+        self.cut_at = [to(p) for p in plan[3]]
+        cut(face, plan, pattern, spec)
 
     def changed(self, inp):
         if self.design is None:
@@ -272,7 +308,7 @@ class _Controller(object):
         elif inp.id == 'standard':
             self._fill(S.STANDARD[self._pattern()])
         try:
-            self._work()
+            self._work(self.cut_at)
             self.problem = None
         except (S.StudError, ValueError) as ex:
             self.problem = str(ex)
@@ -315,7 +351,7 @@ class _Created(adsk.core.CommandCreatedEventHandler):
             class Preview(adsk.core.CommandEventHandler):
                 def notify(self, a):
                     try:
-                        cut(*ctl._work())
+                        ctl.preview()
                     except Exception:
                         pass                           # Cut holes says what's wrong
                     a.isValidResult = False            # cut again for real, and say what was left out

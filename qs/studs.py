@@ -87,3 +87,34 @@ def corners(center, normal, x, pattern):
     y, h = om.cross(om.unit(normal), x), int(pattern) / 20.0          # half a side, in cm
     return [tuple(c + sx * h * a + sy * h * b for c, a, b in zip(center, x, y))
             for sx, sy in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+
+
+def _inside(p, lines):
+    """Is p inside the closed outline these lines make? In any order; ends rounded so neighbours meet."""
+    odd = False
+    for a, b in lines:
+        (ax, ay), (bx, by) = [(round(q[0], 6), round(q[1], 6)) for q in (a, b)]
+        if (ay > p[1]) != (by > p[1]) and p[0] < ax + (p[1] - ay) * (bx - ax) / (by - ay):
+            odd = not odd
+    return odd
+
+
+def _away(p, a, b):
+    """Distance from p to the line from a to b."""
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    size = dx * dx + dy * dy
+    t = 0.0 if size == 0 else max(0.0, min(1.0, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / size))
+    return math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy)
+
+
+def misfit(holes, radius, outside, openings=()):
+    """Why these holes don't fit on a face, or None. All flat, in cm. radius: the widest a hole is at the face.
+    outside, openings: the face's outer outline and each opening in it, as lists of lines."""
+    if any(not _inside(p, outside) for p in holes):
+        return 'at least one hole is off the face'
+    near = min(_away(p, a, b) for p in holes for a, b in outside)
+    if near <= radius:
+        return 'a counterbore would run {:.2f} mm past the edge'.format((radius - near) * 10.0)
+    if any(_inside(p, lines) for p in holes for lines in openings):
+        return 'there\'s already an opening where a hole goes'
+    return None
