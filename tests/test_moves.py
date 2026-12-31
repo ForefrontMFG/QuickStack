@@ -198,11 +198,14 @@ class EveryOp(FusionStandIn):
         fj, c = self.controller(nm.GRIP_FLAT)
         for built, only_moved, saved, waits in ((True, True, True, True), (False, True, True, False),
                                                 (True, False, True, False), (True, True, False, False)):
-            c.built = built
+            c.built, c.qs_cfg = built, {}
             with mock.patch.object(fj, 'is_saved', return_value=saved), \
                     mock.patch.object(fj, '_save', return_value='Saved.') as save:
                 got = c._save_so_far(mock.MagicMock(), 'note', only_moved)
             self.assertEqual((save.called, got == fj.NOT_SAVED_YET), (not waits, waits), (built, only_moved, saved))
+        with mock.patch.object(fj.ready, 'on', return_value=True), mock.patch.object(fj, '_save') as save:
+            self.assertEqual(c._save_so_far(mock.MagicMock(), 'note', False), fj.NOT_SAVED_YET)
+        save.assert_not_called()                        # ready-made stacks: one save, at the end
 
     def test_a_build_saves_once_for_every_stack_before_the_setups(self):
         """Not after each stack, and never after a stack that failed: Undo has to get the job back."""
