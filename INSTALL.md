@@ -1,4 +1,4 @@
-# Installing QuickStack 0.58.12
+# Installing QuickStack 0.59.0
 
 ## 1. Install the add-in
 1. Download `QuickStack-(version).zip` from the
