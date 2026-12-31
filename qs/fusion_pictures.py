@@ -51,6 +51,14 @@ def show(inp, path, box):
         inp.isVisible = False
 
 
+def _size_of(occ):
+    """A piece's box. The quick one is empty until Fusion has redrawn a piece that was just changed."""
+    bb = occ.boundingBox
+    if bb is None or bb.minPoint.distanceTo(bb.maxPoint) < 1e-6:
+        bb = occ.preciseBoundingBox
+    return bb
+
+
 def _box(design):
     """Min and max corners of everything visible in the root (world space), or None."""
     root = design.rootComponent
@@ -59,7 +67,7 @@ def _box(design):
     for occ in root.occurrences:
         try:
             if occ.isLightBulbOn:
-                boxes.append(occ.boundingBox)
+                boxes.append(_size_of(occ))
         except Exception:
             pass
     for b in root.bRepBodies:

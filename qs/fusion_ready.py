@@ -20,6 +20,7 @@ from . import ready, trail
 EVENT_ID = 'QuickStack_ReadyStacks'
 COPY_ATTR = 'copy_of'           # on a soft jaw's component: which blank, and its version
 EVERY = 3.0                     # seconds between looks while a dialog is open or setups are still being made
+SOON = 0.5                      # between files looked up ahead
 _handlers = []
 _timer = [None]
 _files = {}                     # {file id: its DataFile}: looking one up online takes a quarter second
@@ -164,7 +165,7 @@ def _later(plan, sig, copies=()):
     return None
 
 
-def _again():
+def _again(wait=EVERY):
     def go():
         _timer[0] = None
         try:
@@ -172,7 +173,7 @@ def _again():
         except Exception:
             pass
     if _timer[0] is None:
-        _timer[0] = threading.Timer(EVERY, go)
+        _timer[0] = threading.Timer(wait, go)
         _timer[0].daemon = True
         _timer[0].start()
 
@@ -185,13 +186,13 @@ class _Ready(adsk.core.CustomEventHandler):
             app = adsk.core.Application.get()
             if not _queued and not _warm:
                 return
+            if _warm:                                  # only reads, so a dialog can be open: that's when it helps
+                _look_up(_warm.pop(0))
+                return _again(SOON if _warm else EVERY) if _warm or _queued else None
             if (app.userInterface.activeCommand or 'SelectCommand') != 'SelectCommand' or setups_queued():
                 return _again()
-            if _queued:
-                sig = next(iter(_queued))
-                _make(_queued[sig][0], sig, _queued[sig][1])
-            else:
-                _look_up(_warm.pop(0))
+            sig = next(iter(_queued))
+            _make(_queued[sig][0], sig, _queued[sig][1])
             if _queued or _warm:
                 _again()
         except Exception as ex:
@@ -220,7 +221,7 @@ def start():
     cfg = _cfg()
     _warm[:] = [v['id'] for v in _state().values() if ready.on(cfg) and v.get('folder') == cfg[ready.FOLDER]]
     if _warm:
-        _again()
+        _again(SOON)
 
 
 def stop():

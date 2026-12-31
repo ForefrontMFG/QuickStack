@@ -121,7 +121,7 @@ class BringIn(FusionStandIn):
         self.fr._keep('other', {'id': 'y', 'name': 'QS', 'folder': 'elsewhere'})
         self.fr.start()
         self.assertEqual(self.fr._warm, ['x'])
-        self.app.userInterface.activeCommand = 'SelectCommand'
+        self.app.userInterface.activeCommand = 'QuickStack_Orient'             # only reads: fine with a dialog open
         self.fr._Ready().notify(None)
         self.assertEqual((set(self.fr._files), self.fr._warm), ({'x'}, []))
         self.app.data.findFileById.assert_called_once_with('x')
@@ -165,6 +165,17 @@ class BringIn(FusionStandIn):
         self.go()
         self.assertFalse(self.fr._queued)
         self.assertEqual(self.boxes, [])
+
+
+class PieceSize(FusionStandIn):
+    def test_a_piece_fusion_has_not_redrawn_is_measured_exactly(self):
+        fp = self.load('fusion_pictures')
+        box = lambda size: mock.MagicMock(minPoint=mock.MagicMock(distanceTo=lambda p: size))
+        quick, exact = box(5.0), box(5.0)
+        piece = lambda b: types.SimpleNamespace(boundingBox=b, preciseBoundingBox=exact)
+        self.assertIs(fp._size_of(piece(quick)), quick)
+        self.assertIs(fp._size_of(piece(box(0.0))), exact)
+        self.assertIs(fp._size_of(piece(None)), exact)
 
 
 if __name__ == '__main__':
