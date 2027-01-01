@@ -402,6 +402,49 @@ def _reach(jaw_list, held):
     return None if gap is None else lambda polys: SJ.reach_into(polys, y, gap)
 
 
+def _pocket(copies, plan, jaw_top, through, tool_d, style, corner_cl, radial):
+    """The pocket cut_jaws would cut for this plan, as softjaw.Pieces. Nothing is drawn in the job. through: how deep
+    a section is cut on parallels."""
+    tbm = adsk.fusion.TemporaryBRepManager.get()
+    sheet_of = lambda d: _level_sheet(tbm, copies, jaw_top + d, 0.0)
+    reliefs_of = lambda loops: [x for lp, _ in loops for x in SJ.corner_reliefs(lp, tool_d, style, corner_cl)]
+    sits_on, out = None, []
+    for d, floor, sits in plan:
+        loops = None
+        if not sits and radial > 0:
+            try:
+                if sits_on is None:
+                    sits_on = _join(tbm, [sheet_of(e) for e, _, s in plan if s])
+                level = sheet_of(d)
+                loops = [lp for c in _with_clearance(tbm, level, sits_on, radial) for lp in _loops(_segments(c))]
+                part = reliefs_of([lp for c in _outer_edges(level) for lp in _loops(_segments(c))])
+                found = SJ.part_corners_only(reliefs_of(loops), part, radial)
+            except Exception:                         # cut_jaws cuts it to size then, and says so
+                from . import fusion_setup
+                fusion_setup.clear_api_error()
+                loops = None
+        if loops is None:
+            loops = _loops(_segments([e for cut in _slice(copies, jaw_top + d) for e in cut.edges]))
+            loops = [loops[i] for i in _outer([poly for _, poly in loops])]
+            found = reliefs_of(loops)
+        out += [SJ.Piece(poly, [], floor or through) for _, poly in loops]
+        if loops:
+            out[-1] = out[-1]._replace(circles=[(c, r) for c, r, _ in found])
+    return out
+
+
+def _edge_points(body):
+    """Points all along a body's edges, in the job's coordinates."""
+    out = []
+    for e in body.edges:
+        ev = e.evaluator
+        ok, a, b = ev.getParameterExtents()
+        # The ends as Fusion gave them: one that rounds past its end is refused.
+        ok, pts = ev.getPointsAtParameters([a] + [a + (b - a) * k / 24.0 for k in range(1, 24)] + [b])
+        out += [(p.x, p.y, p.z) for p in pts]
+    return out
+
+
 def _in_the_way(group):
     """What the pocket mustn't touch in the OP 2 stack: [(name, body)]. Everything that shows but the jaws themselves."""
     from . import fusion_setup
@@ -479,19 +522,13 @@ def cut_jaws(design, jaw_bodies, held, depth, rest, tool_d, fillet_r=0.0254, cor
     d_main, d_tip = sgn * (z_main - jaw_top), sgn * (tip - jaw_top)
     try:
         copies = _copies(bodies)
-        plan = SJ.levels(d_main, d_tip, SJ.LOOKS, clearance=axial, changes=[sgn * (z - jaw_top) for z in _change_heights(copies)])
+        plan, sit, looked = SJ.plan_cuts(
+            lambda d: _outlines(copies, jaw_top + sgn * d), d_main, d_tip,
+            [sgn * (z - jaw_top) for z in _change_heights(copies)], axial, rest == REST_FLOOR, _reach(jaw_list, held), pick)
     except ValueError as ex:
         raise RuntimeError(str(ex))
-    looked = len(plan)
-    polys = [_outlines(copies, jaw_top + sgn * d) for d, _ in plan]
-    if rest == REST_FLOOR:
-        plan, d_sits, reach, biggest, missing, wall = SJ.one_level(
-            plan, polys, d_main, d_tip, axial, _reach(jaw_list, held), pick)
-    else:
-        # On parallels every section is cut right through, whatever its floor: the widest outline locates.
-        plan = [(d, 0.0, True) for d, _ in plan]
-    keep = SJ.needed([(p, f) for p, (_, f, _) in zip(polys, plan)])
-    plan = [plan[i] for i in keep]
+    if sit is not None:
+        _, d_sits, reach, biggest, missing, wall = sit
     trail.step('soft jaws: part looked at in {} heights, cutting the outline at {} deep'.format(
         looked, ', '.join('{:.4f}{}'.format(d, '' if sits else ' (+{:.4f})'.format(radial)) for d, _, sits in plan)))
     others = any(not sits for _, _, sits in plan)
@@ -1014,6 +1051,7 @@ def follow_op2(design, lib, stack):
 
 
 class _Controller(object):
+    bolt_clear = 0.0                 # Settings' Soft jaw bolt clearance, read when the dialog opens
     cg, pick = None, None
 
     def __init__(self, cmd):
@@ -1073,16 +1111,17 @@ class _Controller(object):
         V('depth', 'Part depth in the jaws', depth).tooltip = (
             'How far the part goes into the jaws: from the jaw top down to the part\'s lowest point, steps and bosses '
             'included.')
+        from . import defaults as qd
+        from .fusion_register import load_config
         rest = i.addDropDownCommandInput('rest', 'Part rests', adsk.core.DropDownStyles.TextListDropDownStyle)
         for lab in (REST_FLOOR, REST_PARALLELS):
             rest.listItems.add(lab, lab == self.saved.get('rest', REST_FLOOR))
+        self.bolt_clear = qd.get(load_config())['bolt_clear_cm']
         i.addDropDownCommandInput('sits_on', 'Part sits and locates on',
                                   adsk.core.DropDownStyles.TextListDropDownStyle).tooltip = (
             'The one level cut to the part\'s exact size: green on the part now, and in the jaws after the cut. Its other '
             'levels are blue and get the clearances below.\nAutomatic: the biggest flat face in the jaws, if it reaches far enough '
             'over both jaws.\nNot used on parallels.')
-        from . import defaults as qd
-        from .fusion_register import load_config
         V('tool', 'Corner relief end mill', self.saved.get('tool_cm') or qd.get(load_config())['relief_tool_cm'])
         style = i.addDropDownCommandInput('relief_style', 'Relief style', adsk.core.DropDownStyles.TextListDropDownStyle)
         now = SJ.start_style(self.saved, qd.get(load_config())['relief_style'])
@@ -1102,8 +1141,11 @@ class _Controller(object):
         info = ('Stack: {} · jaws: {}. Zero clearance at the level the part sits on; reliefs at its sharp corners.'
                 .format(self.stack['name'], self.jaw['name']))
         _fit_rows(i.addTextBoxCommandInput('info', '', info, 3, True), info, INFO_CHARS)
-        self.cmd.setDialogInitialSize(500, 430)
         self._fill_levels()
+        if self.bolt_clear > 0:
+            i.addTextBoxCommandInput('bolts', '', '', 4, True)
+            self.show_bolts()
+        self.cmd.setDialogInitialSize(500, 500 if self.bolt_clear > 0 else 430)
 
     # -------------------------------------------------------------- the levels, in the dialog
 
@@ -1181,6 +1223,8 @@ class _Controller(object):
             self.pick = self.levels[k].below if 0 <= k < len(self.levels) else None
         elif inp.id in ('depth', 'opening', 'rest'):
             self._fill_levels()
+        if inp.id not in ('fillet', 'bolts'):
+            self.show_bolts()
 
     def clear_preview(self):
         if self.cg is not None:
@@ -1207,6 +1251,87 @@ class _Controller(object):
                 line = self.cg.addLines(adsk.fusion.CustomGraphicsCoordinates.create(xyz), [], True, [])
                 line.color, line.weight, line.depthPriority = colour, (5 if sits else 3), 1
 
+    def _bolts_now(self, top, opening):
+        """(the bolts in the OP 2 jaws as softjaw.round_shape gives them, height of a jaw), with the jaws where they
+        would be for this jaw top and gap. Measured where they are now, before anything moves."""
+        from . import fusion_setup, fusion_stack
+        group = fusion_stack._group(self.design, create=False, key='op2')
+        y, found, spans = (self.held[0][1], self.held[1][1]), [], []
+        for occ in fusion_setup._jaws_and_rest(group)[0] if group is not None else ():
+            jaw, bolts = fusion_stack.split_jaw(fusion_setup._bodies(occ))    # not only what shows: the stack may be hidden
+            if jaw:
+                pts = [p for b in fusion_stack.uncut_bodies(occ) or jaw for p in _edge_points(b)]
+                at = [p[0] * y[0] + p[1] * y[1] for p in pts]
+                spans.append((min(at), max(at)))
+                found.append((min(p[2] for p in pts), max(p[2] for p in pts), [_edge_points(b) for b in bolts]))
+        if not any(bolts for _, _, bolts in found):
+            return [], 0.0
+        gap = SJ.jaw_gap(spans)
+        if gap is None:
+            raise RuntimeError('the two jaws could not be told apart')
+        out = []
+        for (z_lo, _, bolts), span in zip(found, spans):
+            # Each jaw moves half of the change in the gap, away from the middle when it opens.
+            move = (opening - (gap[1] - gap[0])) / 2.0 * (1.0 if sum(span) > sum(gap) else -1.0)
+            for pts in bolts:
+                # The jaw top is where the jaw is now; it goes to `top`, and the bolts with it.
+                out.append(SJ.round_shape([(p[0] + move * y[0], p[1] + move * y[1], p[2] - z_lo) for p in pts]))
+        return out, max(hi - lo for lo, hi, _ in found)
+
+    def bolt_room(self):
+        """softjaw.bolt_room for what the dialog says now. None: no bolts are modelled in the jaws."""
+        i = self.inputs
+        cm = lambda key: max(0.0, i.itemById(key).value)
+        depth, opening = i.itemById('depth').value, i.itemById('opening').value
+        main, z_hi, heights, outlines = self._part_look()
+        top = z_hi - (depth - self.shift[2])
+        bolts, tall = self._bolts_now(top, opening)
+        if not bolts:
+            return None
+        z_main = main(top)
+        d_tip = z_hi - top
+        d_main = d_tip if z_main is None else z_main - top
+        y = (self.held[0][1], self.held[1][1])
+        mid = self.held[0][3] * y[0] + self.held[1][3] * y[1]
+        half = opening / 2.0 + abs(self.shift[1])
+        plan, _, _ = SJ.plan_cuts(lambda d: outlines(top + d), d_main, d_tip, [z - top for z in heights], cm('axial'),
+                                  i.itemById('rest').selectedItem.name == REST_FLOOR,
+                                  lambda polys: SJ.reach_into(polys, y, (mid - half, mid + half)), self.pick)
+        style = self._style()
+        pieces = _pocket(_copies(_part_bodies(self.design)), plan, top, tall, i.itemById('tool').value, style,
+                         cm('corner_cl'), cm('radial'))
+        return SJ.bolt_room(pieces, bolts, style == SJ.RELIEF_DRILLED)
+
+    def _style(self):
+        return {lab: key for key, lab in SJ.RELIEF_LABELS}[self.inputs.itemById('relief_style').selectedItem.name]
+
+    def bolt_check(self):
+        """(why the jaws can't be cut, or None; a line about the bolts). Nothing is checked with no clearance set."""
+        if self.bolt_clear <= 0:
+            return None, None
+        fmt = lambda cm: _L(self.design, cm)
+        try:
+            room = self.bolt_room()
+        except Exception as ex:
+            from . import fusion_setup
+            fusion_setup.clear_api_error()
+            trail.step('soft jaws: bolt clearance not checked ({})'.format(ex))
+            why = ('The room to the soft jaw bolts could not be checked ({}). To cut without the check, set Soft jaw bolt '
+                   'clearance to 0 in Settings > Defaults.'.format(ex))
+            return why, why
+        if room is None:
+            return None, 'No bolts are modelled in these jaws, so the room to them isn\'t checked.'
+        trail.step('soft jaws: {:.4f} to the nearest bolt ({}), at least {:.4f} wanted'.format(
+            room[0], room[1].lower(), self.bolt_clear))
+        why = SJ.bolt_problem(room, self.bolt_clear, fmt)
+        return why, why or 'Nearest soft jaw bolt: {} away (at least {}).'.format(fmt(room[0]), fmt(self.bolt_clear))
+
+    def show_bolts(self):
+        box = self.inputs.itemById('bolts')
+        if box is not None:
+            why, line = self.bolt_check()
+            box.text = ('⚠ Won\'t be cut: ' if why else '') + line
+
     def _zero(self):
         return cutting_zero(self.design, self.lib, self.stack)
 
@@ -1223,6 +1348,17 @@ class _Controller(object):
             return []
         jaws = fusion_stack.jaw_slides(self.design, self.lib, self.stack, opening, 'op2')
         return fusion_move.link_one(self.design, 'op2', shift, turn, now, jaws)
+
+    def _left_uncut(self, opening):
+        """A stack placed again whose jaws aren't cut: OP 2 gets it as its fixtures, and the job knows its gap."""
+        from . import fusion_setup
+        job = _job(self.design)
+        job.pop('softjaw', None)                      # nothing is cut in these jaws
+        job['op2_gap'], job['op2_gap_set'] = opening, True
+        self.design.attributes.add(ATTR, 'extra_widths', json.dumps(dict(_widths(self.design), op2=opening)))
+        self.design.attributes.add(ATTR, 'job', json.dumps(job))
+        if fusion_setup.has_setups(adsk.core.Application.get()):
+            fusion_setup.queue_fixtures(fusion_setup.OP2_NAME, 'op2')
 
     def execute(self):
         from . import fusion_stack
@@ -1243,6 +1379,12 @@ class _Controller(object):
             _ui().messageBox('Nothing was cut. ' + err[0].upper() + err[1:], 'QuickStack Soft Jaws')
             return
         trail.start('Soft Jaws')
+        too_close, bolt_line = self.bolt_check()
+        if too_close:                                 # before anything moves, so the job stays as it is
+            trail.step('soft jaws: not cut: ' + too_close)
+            _ui().messageBox('The soft jaws were not cut, and nothing in the job was changed.\n\n' + too_close,
+                             'QuickStack Soft Jaws')
+            return
         held = _measured_held(self.design, self.held)
         from . import fusion_setup
         trail.step('soft jaws: placing OP 2 jaws at {:.4f} cm opening, depth {:.4f}'.format(opening, depth))
@@ -1323,7 +1465,7 @@ class _Controller(object):
         fillet = max(0.0, i.itemById('fillet').value)
         corner_cl = max(0.0, i.itemById('corner_cl').value)
         radial, axial = (max(0.0, i.itemById(k).value) for k in ('radial', 'axial'))
-        style = {lab: key for key, lab in SJ.RELIEF_LABELS}[i.itemById('relief_style').selectedItem.name]
+        style = self._style()
         blank = _blank_jaw(self.lib, self.stack)
         try:
             _keep_uncut([jaws.item(k) for k in range(jaws.count)], blank,
@@ -1331,9 +1473,21 @@ class _Controller(object):
         except Exception as ex:                       # the setup says so: its stock is a box then
             fusion_setup.clear_api_error()
             trail.step('soft jaws: uncut copies not made ({})'.format(ex))
+        if self.rebuilt and self.bolt_clear > 0:      # the jaws were just brought in: these may have other bolts
+            too_close, bolt_line = self.bolt_check()
+            if too_close:
+                self._left_uncut(opening)
+                fusion_move.release(self.design, 'op2')
+                fusion_move.forget(self.design, 'op2')
+                trail.step('soft jaws: not cut: ' + too_close)
+                _ui().messageBox('The soft jaws were not cut. The OP 2 stack had to be placed again first, so its jaws '
+                                 'are new and uncut now.\n\n' + too_close, 'QuickStack Soft Jaws')
+                return
         made, notes, jaws_cut, jaw_total = cut_jaws(self.design, jaws, self.held, depth, rest, tool,
                                                     fillet, corner_cl, blank=blank, relief_style=style,
                                                     radial=radial, axial=axial, pick=self.pick, things=_in_the_way(group))
+        if bolt_line and bolt_line.startswith('No bolts'):
+            notes.insert(0, '⚠ ' + bolt_line)
         link_notes = self._link(opening, held, shift)
         replaced = any(n.startswith(_REPLACED) for n in notes)
         notes = link_notes + [n for n in notes if not n.startswith(_REPLACED)]
