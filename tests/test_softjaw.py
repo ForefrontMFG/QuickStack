@@ -231,12 +231,12 @@ class OneLevelTests(unittest.TestCase):
     def test_levels_to_pick_from(self):
         self.run_it(self.REAL, .635, self.across_x(.127))
         self.assertEqual([(round(v.depth, 4), round(v.below, 4), v.sits) for v in self.levels],
-                         [(.635, 0.0, True), (1.27, .635, False), (1.905, 1.27, False)])
+                         [(.635, -1.27, True), (1.27, -.635, False), (1.905, 0.0, False)])
         self.assertEqual(self.levels[1].outlines, [self.BLOCK])
         self.assertAlmostEqual(self.levels[2].reach, 1.27 - .127)
 
     def test_picked_level_is_the_only_one_to_size(self):
-        cut, sit, _, on_main = self.run_it(self.REAL, .635, self.across_x(.127), pick=.635)
+        cut, sit, _, on_main = self.run_it(self.REAL, .635, self.across_x(.127), pick=-.635)
         self.assertEqual(cut, {0: (.6604, False), 1: (1.27, True), 2: (1.9304, False)})
         self.assertFalse(on_main)
         self.assertFalse(self.got.missing)
@@ -244,7 +244,7 @@ class OneLevelTests(unittest.TestCase):
 
     def test_pick_stays_with_the_part_when_the_depth_changes(self):
         deeper = [([self.PLATE], .9), ([self.BLOCK], 1.535), ([self.BOSS], 2.17)]
-        self.assertAlmostEqual(self.run_it(deeper, .9, pick=1.27)[1], 2.17)
+        self.assertAlmostEqual(self.run_it(deeper, .9, pick=0.0)[1], 2.17)
 
     def test_picked_level_with_a_short_wall_is_left_as_picked(self):
         cut, _, _, _ = self.run_it([([self.PLATE], .5), ([self.BLOCK], .635)], .635, pick=0.0)
@@ -252,7 +252,7 @@ class OneLevelTests(unittest.TestCase):
         self.assertAlmostEqual(self.got.wall, .135)              # so Soft Jaws can warn
 
     def test_picked_level_over_the_gap_is_kept_and_its_reach_told(self):
-        cut, sit, got, _ = self.run_it(self.REAL, .635, self.across_x(2.0), pick=1.27)
+        cut, sit, got, _ = self.run_it(self.REAL, .635, self.across_x(2.0), pick=0.0)
         self.assertAlmostEqual(sit, 1.905)
         self.assertLess(got, 0)
 
@@ -264,6 +264,15 @@ class OneLevelTests(unittest.TestCase):
     def test_level_cut_away_by_a_deeper_one_is_not_offered(self):
         self.run_it([([self.BLOCK], .5), ([self.BOSS], .9), ([self.PLATE], 1.4)], 1.4)
         self.assertEqual([round(v.depth, 4) for v in self.levels], [1.4])
+
+    def test_depth_covers_every_step(self):
+        """"QS Test 7" (cm): .25 in was the plate only, and its two steps went on to .75 in."""
+        self.assertEqual(S.start_depth({'tip_depth_cm': .635, 'sits_below_cm': -.635}, 1.27), (.635, -.635))
+        old, pick = S.start_depth({'depth_cm': .635, 'sits_below_cm': .635}, 1.27)
+        self.assertAlmostEqual(old, 1.905)                                # the same place as it was cut at
+        self.assertAlmostEqual(pick, -.635)
+        self.assertEqual(S.start_depth({}, 0.0), (.635, None))
+        self.assertEqual(S.start_depth(None, 1.27), (1.905, None))
 
     def test_jaw_gap(self):
         self.assertEqual(S.jaw_gap([(-6.2, -.127), (.127, 6.2)]), (-.127, .127))

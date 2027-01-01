@@ -266,6 +266,17 @@ def square_drill(tool_d, past):
     return 2.0 * drilled_circle(math.pi / 4.0, tool_d / 2.0, past)[1]
 
 
+def start_depth(saved, past, default=0.635):
+    """(depth, level picked) Soft Jaws opens with. The depth is to the part's lowest point, and a level picked is
+    told by how far above that it ends (Level.below). past: how far the part goes on below its biggest flat face:
+    jaws cut before 0.59.3 had both measured from that face ('depth_cm'), and keep the part where it was."""
+    saved = saved or {}
+    pick = saved.get('sits_below_cm')
+    if 'tip_depth_cm' in saved:
+        return saved['tip_depth_cm'], pick
+    return saved.get('depth_cm', default) + past, None if pick is None else pick - past
+
+
 def start_style(saved, default):
     """The relief style Soft Jaws opens with: this job's, else the default. Jaws cut before there was a
     choice were cut with RELIEF_MILL and keep it."""
@@ -464,10 +475,10 @@ def _part_levels(plan, polys, d_tip):
 
 
 # What one_level decided. plan: [(d_section, d_floor, sits)]. depth: how deep the part sits. reach: how far that
-# level goes into the jaw it reaches least (None: not known). biggest: it's the level of the biggest flat face.
+# level goes into the jaw it reaches least (None: not known). biggest: it's the level of the biggest flat face in the jaws.
 # missing: the level picked isn't there any more, so this is the automatic one. wall: height of the wall it locates on.
 Sits = collections.namedtuple('Sits', 'plan depth reach biggest missing wall')
-# A level the part can sit on. below: how far under the biggest flat face it ends (negative: above it), which
+# A level the part can sit on. below: where it ends, from the part's lowest point (0, or negative: above it), which
 # stays the same when the depth changes. outlines: at its end. sits: it's the automatic one.
 Level = collections.namedtuple('Level', 'depth below reach outlines sits')
 
@@ -490,7 +501,7 @@ def _holding(plan, polys, d_main, d_tip, reach):
 def level_list(plan, polys, d_main, d_tip, reach=None):
     """The levels the part can sit on, from the jaw top down, to pick from."""
     found, _, holds, auto = _holding(plan, polys, d_main, d_tip, reach)
-    return [Level(found[i][2], found[i][2] - d_main, holds[i] if reach else None, polys[found[i][1]], i == auto)
+    return [Level(found[i][2], found[i][2] - d_tip, holds[i] if reach else None, polys[found[i][1]], i == auto)
             for i in sorted(holds)]
 
 
@@ -512,7 +523,7 @@ def one_level(plan, polys, d_main, d_tip, clearance=LEVEL_CLEAR, reach=None, pic
     Returns a Sits."""
     found, main, holds, sit = _holding(plan, polys, d_main, d_tip, reach)
     usable = sorted(holds)
-    k = find_level([found[i][2] - d_main for i in usable], pick)
+    k = find_level([found[i][2] - d_tip for i in usable], pick)
     picked = k is not None
     if picked:
         sit = usable[k]

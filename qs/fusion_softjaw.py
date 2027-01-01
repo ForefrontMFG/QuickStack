@@ -30,7 +30,7 @@ from . import ops as qo
 from . import softjaw as SJ
 from . import trail
 from . import jaw_choice as jc
-from .library import Library, softjaw_zero, with_shift, saved_shift
+from .library import Library, SOFTJAW_ZERO_OP2, machine_softjaw_zero, softjaw_zero, with_shift, saved_shift
 from .fusion_register import library_path, open_library, active_design, _fit_rows
 
 CMD_ID = 'QuickStack_SoftJaws'
@@ -176,10 +176,10 @@ def _exposed(face, copies, heights, s):
     return 1.0 - covered / float(len(pts))
 
 
-def _main_face_z(bodies, s):
-    """World Z of the part's main resting face for OP 2: the flat face with the most area that points
-    into the jaws (s = +1 for world +Z, -1 for -Z) and isn't above a deeper piece of the part.
-    None if there is no such face."""
+def _main_face(bodies, s):
+    """Finds the part's main resting face for OP 2: the flat face with the most area that points into the jaws
+    (s = +1 for world +Z, -1 for -Z) and isn't above a deeper piece of the part. Returns a function: its world Z
+    among the faces deeper than jaw_top (None: among all of them), or None if there is no such face."""
     copies = _copies(bodies)
     faces = []
     for b in copies:
@@ -190,8 +190,17 @@ def _main_face_z(bodies, s):
             if n.z * s >= 0.999:
                 faces.append(f)
     heights = _change_heights(copies)
-    return SJ.resting_face([(f.area, f.pointOnFace.z) for f in faces],
-                           lambda k: _exposed(faces[k], copies, heights, s))
+    shares = {}                                       # slow to find, and the same at every depth
+
+    def exposed(k):
+        if k not in shares:
+            shares[k] = _exposed(faces[k], copies, heights, s)
+        return shares[k]
+
+    def find(jaw_top=None):
+        at = [k for k, f in enumerate(faces) if jaw_top is None or s * (f.pointOnFace.z - jaw_top) > 1e-4]
+        return SJ.resting_face([(faces[k].area, faces[k].pointOnFace.z) for k in at], lambda i: exposed(at[i]))
+    return find
 
 
 def _width_across(design, held):
@@ -214,7 +223,7 @@ def _width_across(design, held):
 
 def _measured_held(design, held):
     """The recorded OP 2 hold, moved onto the part where it really is: centred on its outline
-    and at its top face (OP 2's bottom). Orientation stays as recorded."""
+    and at its lowest point in OP 2, which the depth is measured to. Orientation stays as recorded."""
     bodies = _part_bodies(design)
     if not bodies:
         return held
@@ -223,14 +232,10 @@ def _measured_held(design, held):
         bb = b.boundingBox
         xs += [bb.minPoint.x, bb.maxPoint.x]
         ys += [bb.minPoint.y, bb.maxPoint.y]
-    z_lo, z_hi = _z_range(bodies)
-    # OP 2 rests on its main bottom face (a boss below it gets its own deeper pocket), so the
-    # depth is measured from that face, not from the tip of a boss.
-    z_main = _main_face_z(bodies, +1)
     out = [list(row) for row in held]
     out[0][3] = (min(xs) + max(xs)) / 2.0
     out[1][3] = (min(ys) + max(ys)) / 2.0
-    out[2][3] = z_main if z_main is not None and z_main > z_lo + 1e-4 else z_hi
+    out[2][3] = _z_range(bodies)[1]
     return out
 
 
@@ -434,8 +439,8 @@ def cut_jaws(design, jaw_bodies, held, depth, rest, tool_d, slices=3, fillet_r=0
     sgn = 1 if (jz_hi - pz_hi) >= (pz_lo - jz_lo) else -1
     jaw_top = jz_lo if sgn > 0 else jz_hi             # jaw face the part enters through
     tip = pz_hi if sgn > 0 else pz_lo                  # deepest point of the part (boss tip)
-    z_main = _main_face_z(bodies, sgn)
-    if z_main is None or sgn * (z_main - jaw_top) <= 1e-4:
+    z_main = _main_face(bodies, sgn)(jaw_top)         # the biggest one that's in the jaws
+    if z_main is None:
         z_main = tip
     d_main, d_tip = sgn * (z_main - jaw_top), sgn * (tip - jaw_top)
     try:
@@ -474,7 +479,7 @@ def cut_jaws(design, jaw_bodies, held, depth, rest, tool_d, slices=3, fillet_r=0
                 notes.append('⚠ The level you picked has a wall only {} tall, and that is all the jaws hold.'.format(
                     _L(design, wall)))
         elif not biggest:
-            notes.append('⚠ The part\'s biggest flat face doesn\'t reach far enough over both jaws, or a deeper level '
+            notes.append('⚠ The biggest flat face in the jaws doesn\'t reach far enough over both of them, or a deeper level '
                          'is in its way, so the part sits on another level. Check that it can hold the part.')
     small_r = SJ.relief_radius(tool_d)               # the smallest relief cut
     reliefs_made = 0
@@ -940,12 +945,23 @@ def _volume(bodies):
 # ------------------------------------------------------------------ command
 
 def cutting_zero(design, lib, stack):
-    """(WCS choice, work offset) for the OP2 Softjaws setup, or None for the top of the jaws."""
+    """(WCS choice, work offset) for the OP2 Softjaws setup: OP 2's (or OP 1's, a machine setting). None for the
+    top of the jaws, when OP 2's zero is on the part."""
     from . import fusion_setup
     from . import defaults as qd
     from .fusion_register import load_config
     machine = lib.machines.get(stack.get('machine'))
-    return softjaw_zero(_job(design), machine, fusion_setup.op1_offset_now(), qd.op1_wcs(machine, load_config()))
+    return softjaw_zero(_job(design), machine, fusion_setup.offset_now(fusion_setup.OP1_NAME),
+                        qd.op1_wcs(machine, load_config()), fusion_setup.offset_now(fusion_setup.OP2_NAME))
+
+
+def follow_op2(design, lib, stack):
+    """An OP2 Softjaws setup that's already there gets OP 2's zero and offset, unless its machine uses OP 1's.
+    Returns notes."""
+    from . import fusion_setup
+    if machine_softjaw_zero(lib.machines.get(stack.get('machine'))) != SOFTJAW_ZERO_OP2:
+        return []
+    return fusion_setup.softjaw_wcs_later(design, cutting_zero(design, lib, stack))
 
 
 class _Controller(object):
@@ -966,7 +982,7 @@ class _Controller(object):
         self.saved = job.get('softjaw') or {}
         # Orient's Jaw gap; older jobs: the gap last cut at, then where Orient put the jaws.
         self.shift = saved_shift(job, 'op2') or (0.0, 0.0, 0.0)
-        self.pick = self.saved.get('sits_below_cm')   # the level picked to sit on (softjaw.Level.below); None: automatic
+        self.pick = None                              # the level picked to sit on (softjaw.Level.below); None: automatic
         self.levels = []                              # the ones in the dropdown, after Automatic
         self.part = None                              # what was measured on the part (see _part_look)
         self._filling = False
@@ -1000,15 +1016,21 @@ class _Controller(object):
             return
         units = self.design.unitsManager.defaultLengthUnits
         V = lambda key, label, cm: i.addValueInput(key, label, units, adsk.core.ValueInput.createByReal(cm))
-        V('depth', 'Part depth in the jaws', self.saved.get('depth_cm', 0.635)).tooltip = (
-            'From the jaw top down to the part\'s biggest flat face, whichever level it sits on.')
+        past = 0.0
+        if _part_bodies(self.design):
+            main, z_hi = self._part_look()[:2]
+            past = z_hi - (z_hi if main() is None else main())
+        depth, self.pick = SJ.start_depth(self.saved, past)
+        V('depth', 'Part depth in the jaws', depth).tooltip = (
+            'How far the part goes into the jaws: from the jaw top down to the part\'s lowest point, steps and bosses '
+            'included.')
         rest = i.addDropDownCommandInput('rest', 'Part rests', adsk.core.DropDownStyles.TextListDropDownStyle)
         for lab in (REST_FLOOR, REST_PARALLELS):
             rest.listItems.add(lab, lab == self.saved.get('rest', REST_FLOOR))
         i.addDropDownCommandInput('sits_on', 'Part sits and locates on',
                                   adsk.core.DropDownStyles.TextListDropDownStyle).tooltip = (
             'The one level cut to the part\'s exact size: green on the part now, and in the jaws after the cut. Its other '
-            'levels are blue and get the clearances below.\nAutomatic: the biggest flat face, if it reaches far enough '
+            'levels are blue and get the clearances below.\nAutomatic: the biggest flat face in the jaws, if it reaches far enough '
             'over both jaws.\nNot used on parallels.')
         from . import defaults as qd
         from .fusion_register import load_config
@@ -1040,7 +1062,7 @@ class _Controller(object):
     # -------------------------------------------------------------- the levels, in the dialog
 
     def _part_look(self):
-        """(z of the biggest flat face, deepest z, heights where the shape changes, outlines at a z). The part
+        """(finder of the biggest flat face, deepest z, heights where the shape changes, outlines at a z). The part
         doesn't move while the dialog is open, so it's measured once."""
         if self.part is None:
             bodies = _part_bodies(self.design)
@@ -1052,16 +1074,17 @@ class _Controller(object):
                     seen[k] = _outlines(copies, z)
                 return seen[k]
 
-            z_hi = _z_range(bodies)[1]
-            z_main = _main_face_z(bodies, +1)
-            self.part = (z_hi if z_main is None else z_main, z_hi, _change_heights(copies), outlines)
+            self.part = (_main_face(bodies, +1), _z_range(bodies)[1], _change_heights(copies), outlines)
         return self.part
 
     def _levels_now(self):
         """The levels in the jaws at the depth and gap typed now, as the cut will find them."""
         depth, opening = self.inputs.itemById('depth').value, self.inputs.itemById('opening').value
-        z_main, z_hi, heights, outlines = self._part_look()
-        top = z_main - (depth - self.shift[2])         # the jaw top, with the part raised as in Build Job
+        main, z_hi, heights, outlines = self._part_look()
+        top = z_hi - (depth - self.shift[2])           # the jaw top, with the part raised as in Build Job
+        z_main = main(top)
+        if z_main is None:
+            z_main = z_hi
         plan = SJ.levels(z_main - top, z_hi - top, 1, changes=[z - top for z in heights])
         y = (self.held[0][1], self.held[1][1])
         mid = self.held[0][3] * y[0] + self.held[1][3] * y[1]
@@ -1139,7 +1162,6 @@ class _Controller(object):
                 line.color, line.weight, line.depthPriority = colour, (5 if sits else 3), 1
 
     def _zero(self):
-        """(WCS choice, work offset) for the OP2 Softjaws setup, or None for the top of the jaws."""
         return cutting_zero(self.design, self.lib, self.stack)
 
     def _link(self, opening, held, shift):
@@ -1276,7 +1298,7 @@ class _Controller(object):
                 notes.append(range_note)
 
         job = _job(self.design)
-        job['softjaw'] = {'depth_cm': depth, 'rest': rest, 'tool_cm': tool, 'opening_cm': opening,
+        job['softjaw'] = {'tip_depth_cm': depth, 'rest': rest, 'tool_cm': tool, 'opening_cm': opening,
                           'fillet_cm': fillet, 'corner_cl_cm': corner_cl, 'relief_style': style,
                           'radial_cm': radial, 'axial_cm': axial, 'sits_below_cm': self.pick,
                           'slices': slices, 'cut_shift': list(shift or (0.0, 0.0, 0.0))}
@@ -1292,7 +1314,8 @@ class _Controller(object):
         try:
             # A NEW setup, made inside the command like Orient's new setups (which have always
             # worked); generating from the after-close step took Fusion down.
-            notes += ['OP2 Softjaws: ' + n for n in fusion_setup.build_softjaw_setup(self.design, self._zero(), cut=jaws_cut > 0)]
+            notes += ['OP2 Softjaws: ' + n for n in fusion_setup.build_softjaw_setup(
+                self.design, self._zero(), cut=jaws_cut > 0) + follow_op2(self.design, self.lib, self.stack)]
         except Exception as ex:
             notes.append('OP2 Softjaws setup not made: {}'.format(ex))
         try:
