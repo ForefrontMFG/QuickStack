@@ -50,13 +50,16 @@ class GitHub(object):
 
     def __call__(self, url):
         self.asked.append(url)
-        return json.dumps(self.list).encode() if url.startswith(U.API) else self.zips[url]
+        if not url.startswith(U.API):
+            return self.zips[url]
+        page = int(url.rsplit('page=', 1)[1]) - 1
+        return json.dumps(self.list[page * U.PER_PAGE:(page + 1) * U.PER_PAGE]).encode()
 
 
 class Reading(unittest.TestCase):
     def test_newest_first_by_number(self):
         g = GitHub(v0_9_0=b'a', v0_59_5=b'b', v0_59_12=b'c')
-        self.assertEqual([r.version for r in U.look(g)], ['0.59.12', '0.59.5', '0.9.0'])
+        self.assertEqual([r.version for r in U.look('0.0.1', g)], ['0.59.12', '0.59.5', '0.9.0'])
 
     def test_only_what_can_be_installed(self):
         g = GitHub(v0_1_0=b'a', v0_1_1=b'b', v0_1_2=b'c', v0_1_3=b'd', v0_1_4=b'e')
@@ -64,10 +67,10 @@ class Reading(unittest.TestCase):
         g.list[2]['assets'][0]['browser_download_url'] = 'https://elsewhere.test/QuickStack-0.1.2.zip'
         g.list[3]['assets'][0]['digest'] = None
         g.list[4]['tag_name'] = 'nightly'
-        self.assertEqual([r.version for r in U.look(g)], ['0.1.0'])
+        self.assertEqual([r.version for r in U.look('0.0.1', g)], ['0.1.0'])
 
     def test_what_changed_since_yours(self):
-        found = U.look(GitHub(v0_1_0=b'a', v0_1_1=b'b', v0_1_2=b'c', v0_1_3=b'd'))
+        found = U.look('0.0.1', GitHub(v0_1_0=b'a', v0_1_1=b'b', v0_1_2=b'c', v0_1_3=b'd'))
         self.assertEqual(U.whats_new(found, '0.1.0', '0.1.2'), ['0.1.2: Did 0.1.2', '0.1.1: Did 0.1.1'])
         self.assertEqual(U.whats_new(found, '', '0.1.2'), [])
 
@@ -77,14 +80,30 @@ class Reading(unittest.TestCase):
         self.assertEqual((len(lines), lines[-1]), (U.MAX_LINES + 1, 'and 18 more'))
 
     def test_answers_that_are_not_releases(self):
-        self.assertEqual(U.look(lambda url: b'{"message": "rate limit"}'), [])
+        self.assertEqual(U.look('0.0.1', lambda url: b'{"message": "rate limit"}'), [])
         with self.assertRaises(U.UpdateError):
-            U.look(lambda url: b'<html>')
+            U.look('0.0.1', lambda url: b'<html>')
+
+    def test_looks_back_to_yours_and_no_further(self):
+        g = GitHub(**{'v0_{}_0'.format(k): b'x' for k in range(12, 0, -1)})
+        with mock.patch.object(U, 'PER_PAGE', 5):
+            for yours, pages in (('0.9.0', 1), ('0.7.0', 2), ('0.1.0', 3), ('0.64.25', 1)):
+                g.asked = []
+                found = U.look(yours, g)
+                self.assertEqual((len(g.asked), found[0].version), (pages, '0.12.0'))
+                self.assertTrue(yours == '0.64.25' or yours in [r.version for r in found])
+
+    def test_cut_off_partway(self):
+        answer = mock.MagicMock()
+        answer.__enter__.return_value.read.side_effect = U.http.client.IncompleteRead(b'x')
+        with mock.patch.object(U.urllib.request, 'urlopen', return_value=answer), \
+                self.assertRaisesRegex(U.UpdateError, 'could not be reached'):
+            U.look('0.1.0')
 
     def test_no_connection(self):
         with mock.patch.object(U.urllib.request, 'urlopen', side_effect=U.urllib.error.URLError('offline')):
             with self.assertRaisesRegex(U.UpdateError, 'could not be reached'):
-                U.look()
+                U.look('0.1.0')
 
 
 class Unpacking(unittest.TestCase):
@@ -141,7 +160,7 @@ class Installing(unittest.TestCase):
         return out
 
     def go(self, current='0.1.0'):
-        return U.update(self.at, current, U.look(self.g), self.backups, self.g)
+        return U.update(self.at, current, U.look('0.0.1', self.g), self.backups, self.g)
 
     def test_installs_and_keeps_the_old_one(self):
         before = self.now()
@@ -163,6 +182,48 @@ class Installing(unittest.TestCase):
             f.write(b'my change')
         self.refused('own changes.*qs/same.py')
 
+    def test_an_added_file_the_release_has_too(self):
+        os.mkdir(os.path.join(self.at, 'qs', 'sub'))
+        with open(os.path.join(self.at, 'qs', 'sub', 'added.py'), 'wb') as f:
+            f.write(b'mine')
+        self.refused('own changes.*qs/sub/added.py')
+
+    def test_a_locked_file(self):
+        before, real = self.now(), os.replace
+
+        def replace(a, b):
+            if b.endswith('QuickStack.py'):
+                raise PermissionError('in use')
+            real(a, b)
+        with mock.patch.object(U.os, 'replace', replace), self.assertRaisesRegex(U.UpdateError, 'was put back'):
+            self.go()
+        self.assertEqual(self.now(), before)                        # and no .new file is left behind
+
+    def test_renamed_from_lower_to_upper_case(self):
+        for a, b in (('qs__name', 'qs__Name'), ('qs__Name', 'qs__name')):
+            old, new = files('0.1.1', **{a: b'1'}), files('0.1.2', **{b: b'2'})
+            g = GitHub(v0_1_1=zipped(old), v0_1_2=zipped(new))
+            root = os.path.join(self.backups + a, 'QuickStack')
+            for k, v in old.items():
+                os.makedirs(os.path.dirname(os.path.join(root, k)), exist_ok=True)
+                with open(os.path.join(root, k), 'wb') as f:
+                    f.write(v)
+            found, self.at, real = U.look('0.1.1', g), root, U._put
+
+            def fail(folder, path, data):
+                if path == 'qs/__init__.py' and b'0.1.2' in data:
+                    raise OSError('full')
+                real(folder, path, data)
+            with mock.patch.object(U, '_put', fail), self.assertRaisesRegex(U.UpdateError, 'was put back'):
+                U.update(root, '0.1.1', found, self.backups, g)
+            self.assertEqual(self.now(), old)
+            U.update(root, '0.1.1', found, self.backups, g)
+            self.assertEqual(self.now(), new)
+
+    def test_version_in_the_folder(self):
+        self.assertEqual(U.on_disk(self.at), '0.1.0')
+        self.assertIsNone(U.on_disk(self.backups))
+
     def test_working_copy_or_private_version(self):
         self.refused('isn\'t one of the releases', current='0.1.5')
         os.mkdir(os.path.join(self.at, '.git'))
@@ -172,7 +233,7 @@ class Installing(unittest.TestCase):
         self.assertEqual(len(self.g.asked), before + 1)             # the list, and nothing downloaded
 
     def test_damaged_download(self):
-        self.g.zips[U.look(self.g)[0].url] += b'x'
+        self.g.zips[U.look('0.0.1', self.g)[0].url] += b'x'
         self.refused('damaged')
 
     def test_a_missing_file_is_put_back(self):
@@ -211,6 +272,7 @@ class Button(FusionStandIn):
         self.look = self.put(mock.patch.object(self.U, 'look', return_value=[
             self.U.Release('0.2.0', ['Faster Build'], '', ''), self.U.Release('0.1.0', ['First'], '', '')]))
         self.put(mock.patch.object(self.U, 'refusal', return_value=None))
+        self.disk = self.put(mock.patch.object(self.U, 'on_disk', return_value=None))
         self.update = self.put(mock.patch.object(self.U, 'update'))
         self.again = mock.MagicMock()
         self.put(mock.patch.dict(sys.modules, {'quickstack_reload': self.again}))
@@ -232,6 +294,12 @@ class Button(FusionStandIn):
         self.assertIn('• 0.2.0: Faster Build', self.says[0])
         self.assertNotIn('First', self.says[0])
         self.assertTrue(self.update.called and self.again.ask.called)
+
+    def test_newer_in_the_folder_only_needs_a_reload(self):
+        self.disk.return_value = '0.2.0'
+        self.check('0.1.0')
+        self.assertIn('Click Reload', self.says[0])
+        self.assertFalse(self.update.called or self.look.called)
 
     def test_no_does_nothing(self):
         self.answer = 'no'

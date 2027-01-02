@@ -23,8 +23,13 @@ def check():
     from . import __version__ as current
     from .fusion_register import ADDIN_DIR, CONFIG_DIR
     ui = _ui()
+    there = U.on_disk(ADDIN_DIR)
+    if there and there != current:
+        ui.messageBox('QuickStack {} is running, but {} is in the add-in folder. Click Reload to start that one, then check '
+                      'for updates again.'.format(current, there), TITLE)
+        return
     try:
-        found = U.look()
+        found = U.look(current)
     except U.UpdateError as ex:
         ui.messageBox('You have QuickStack {}. {}'.format(current, ex), TITLE)
         return
@@ -63,7 +68,7 @@ def news(old, new):
     if a is None or b is None or b <= a:
         return ''
     try:
-        lines = U.whats_new(U.look(), old, new)
+        lines = U.whats_new(U.look(old), old, new)
     except U.UpdateError:
         return ''
     return 'What changed since {}:\n{}'.format(old, U.bullets(lines)) if lines else ''

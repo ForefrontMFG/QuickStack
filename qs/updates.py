@@ -6,6 +6,7 @@ isn't exactly a release (your own changes, or a working copy from git) is never 
 
 import collections
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -23,6 +24,7 @@ MUST_HAVE = ('QuickStack.py', 'QuickStack.manifest', 'qs/__init__.py')
 MAX_ZIP = 50 * 1024 * 1024
 MAX_LINES = 12                          # of what changed, in one message
 TIMEOUT = 8
+PER_PAGE, MAX_PAGES = 100, 20           # releases asked for at a time, and how often at most
 
 # notes: what changed, one line each. digest: the zip's sha256, as GitHub gives it.
 Release = collections.namedtuple('Release', 'version notes url digest')
@@ -85,19 +87,35 @@ def fetch(url, limit=MAX_ZIP):
         ask = urllib.request.Request(url, headers={'User-Agent': 'QuickStack'})
         with urllib.request.urlopen(ask, timeout=TIMEOUT) as r:
             data = r.read(limit + 1)
-    except (OSError, ValueError) as ex:
+    except (OSError, ValueError, http.client.HTTPException) as ex:      # the last: cut off partway
         raise UpdateError('GitHub could not be reached ({}).'.format(ex))
     if len(data) > limit:
         raise UpdateError('What GitHub sent is too big to be QuickStack.')
     return data
 
 
-def look(get=fetch):
-    """The releases on GitHub, newest first."""
+def look(back_to, get=fetch):
+    """The releases on GitHub, newest first, at least as far back as version back_to."""
+    found, want = [], number(back_to)
+    for page in range(1, MAX_PAGES + 1):
+        try:
+            data = json.loads(get('{}?per_page={}&page={}'.format(API, PER_PAGE, page)).decode('utf-8'))
+        except ValueError:
+            raise UpdateError('GitHub\'s answer could not be read.')
+        found += releases(data)
+        if (not isinstance(data, list) or len(data) < PER_PAGE or want is None
+                or any(number(r.version) <= want for r in found)):
+            break
+    return sorted(found, key=lambda r: number(r.version), reverse=True)
+
+
+def on_disk(folder):
+    """The version in the add-in folder, which isn't the one running until Reload is clicked. None if it can't be read."""
     try:
-        return releases(json.loads(get(API + '?per_page=50').decode('utf-8')))
-    except ValueError:
-        raise UpdateError('GitHub\'s answer could not be read.')
+        m = re.search(r"__version__ = '([^']+)'", _read(os.path.join(folder, 'qs', '__init__.py')).decode('utf-8'))
+    except (OSError, ValueError):
+        return None
+    return m.group(1) if m else None
 
 
 def unpack(data, release):
@@ -139,6 +157,16 @@ def changed(folder, files):
     return out
 
 
+def _same_name(path, others):
+    """Is it one of the others but for upper and lower case? On Windows and most Macs that's the same file."""
+    return path.lower() in {p.lower() for p in others}
+
+
+def in_the_way(folder, old, new):
+    """Files someone added to the folder that the new release has too, with something else in them."""
+    return changed(folder, {p: data for p, data in new.items() if not _same_name(p, old)})
+
+
 def refusal(folder, current, found):
     """Why this copy can't be updated here, or None. Before anything is downloaded."""
     if os.path.exists(os.path.join(folder, '.git')):
@@ -162,36 +190,43 @@ def backup(folder, paths, to):
 def _put(folder, path, data):
     at = os.path.join(folder, *path.split('/'))
     os.makedirs(os.path.dirname(at), exist_ok=True)
-    with open(at + '.new', 'wb') as f:
-        f.write(data)
-    os.replace(at + '.new', at)
+    try:
+        with open(at + '.new', 'wb') as f:
+            f.write(data)
+        os.replace(at + '.new', at)
+    except OSError:
+        try:
+            os.remove(at + '.new')
+        except OSError:
+            pass
+        raise
 
 
 def install(folder, old, new, save_to):
     """Put release files `new` over `old` in the folder. If any of it fails, everything is put back."""
-    paths = set(old) | set(new)
+    added = [p for p in new if not _same_name(p, old)]
     try:
-        backup(folder, paths, save_to)
+        backup(folder, list(old) + added, save_to)
     except OSError as ex:
         raise UpdateError('The version you have could not be backed up ({}), so nothing was changed.'.format(ex))
-    was = {}
+    did = []                                # [(path, what it was)], only what was really changed
     try:
-        for path in sorted(paths):
+        # Out first, then in: a file renamed only from upper to lower case is one and the same file to Windows.
+        for path in sorted(set(old) - set(new)) + sorted(new):
             at = os.path.join(folder, *path.split('/'))
-            was[path] = _read(at) if os.path.exists(at) else None
+            was = _read(at) if os.path.exists(at) else None
             if path in new:
                 _put(folder, path, new[path])
-            elif was[path] is not None:
+            elif was is not None:
                 os.remove(at)
+            did.append((path, was))
     except OSError as ex:
         left = []
-        for path, data in was.items():
+        for path, was in reversed(did):
             at = os.path.join(folder, *path.split('/'))
             try:
-                if os.path.exists(at + '.new'):
-                    os.remove(at + '.new')
-                if data is not None:
-                    _put(folder, path, data)
+                if was is not None:
+                    _put(folder, path, was)
                 elif os.path.exists(at):
                     os.remove(at)
             except OSError:
@@ -209,9 +244,9 @@ def update(folder, current, found, backups, get=fetch):
         raise UpdateError(why)
     have, newest = next(r for r in found if r.version == current), found[0]
     old, new = unpack(get(have.url), have), unpack(get(newest.url), newest)
-    own = changed(folder, old)
+    own = changed(folder, old) + in_the_way(folder, old, new)
     if own:
-        raise UpdateError('This copy has its own changes, so nothing was installed over it. Changed: {}{}'.format(
+        raise UpdateError('This copy has its own changes, so nothing was installed over it. Changed or added: {}{}'.format(
             ', '.join(own[:5]), ' and {} more'.format(len(own) - 5) if len(own) > 5 else ''))
     save_to = os.path.join(backups, 'QuickStack-{}.zip'.format(current))
     install(folder, old, new, save_to)
