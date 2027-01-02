@@ -64,11 +64,12 @@ def drill_tip(radius):
     return radius / math.tan(DRILL_POINT / 2.0)
 
 
-def round_shape(points):
+def round_shape(points, mid, half):
     """(centre, radius, top) of a bolt or pin standing in a jaw, taken as round and as wide as its widest part all
-    the way down. points: (x, y, depth below the jaw top) on its edges."""
-    mid = [(min(p[i] for p in points) + max(p[i] for p in points)) / 2.0 for i in (0, 1)]
-    return tuple(mid), max(_len(_sub(p, mid)) for p in points), min(p[2] for p in points)
+    the way down. points: (x, y, depth below the jaw top) on its edges. mid, half: the middle of the box around it
+    and half its size. A domed top or a ball has no edge at its highest or widest, so the box counts too."""
+    return (tuple(mid[:2]), max([half[0], half[1]] + [_len(_sub(p, mid)) for p in points]),
+            min([mid[2] - half[2]] + [p[2] for p in points]))
 
 
 def _to_outline(pt, poly):
@@ -88,6 +89,8 @@ def _to_outline(pt, poly):
 def bolt_room(pieces, bolts, drilled, steps=100):
     """(distance, what comes that close) from the pocket to the nearest bolt, or None without bolts. 0: it runs into
     one. bolts: from round_shape. drilled: the reliefs are holes with a drill point below their floor."""
+    if bolts and not pieces:
+        raise ValueError('the part has no outline in the jaws')
     best = None
     for centre, radius, top in bolts:
         for p in pieces:
